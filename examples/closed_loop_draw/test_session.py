@@ -114,3 +114,14 @@ def test_fit_of_mean_canvas_is_the_session_loss_of_a_constant_canvas_and_moves_n
     assert ref == pytest.approx(float(same))      # one number: the loss's own terminal step on a flat canvas at the target's mean
     blank = session.app.trainer.loss_fn.step_loss(np.zeros_like(tgt), session._goal(session.train_command), int(session.cfg["closed_loop"]["max_steps"]) - 1)
     assert ref < blank      # the average is a better guess than nothing (target ink is sparse)
+
+
+def test_fit_of_canvas_blank_is_the_loss_of_a_zero_canvas_and_the_mean_canvas_is_its_default_value(session):
+    import numpy as np
+
+    blank = session.fit_of_canvas(0.0)
+    tgt = session.target()
+    k = int(session.cfg["closed_loop"]["max_steps"]) - 1
+    assert blank == pytest.approx(float(session.app.trainer.loss_fn.step_loss(np.zeros_like(tgt), session._goal(session.train_command), k)))
+    assert session.fit_of_canvas(None) == session.fit_of_mean_canvas() and blank > session.fit_of_mean_canvas()      # sparse ink: a blank canvas is worse than the average one
+    assert session.fit_of_canvas(0.0) == blank      # deterministic, nothing moved
