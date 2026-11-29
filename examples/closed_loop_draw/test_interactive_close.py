@@ -158,6 +158,13 @@ class _Im:
         self.a = a
 
 
+class _Note:
+    visible = True
+
+    def set_visible(self, v):
+        self.visible = v
+
+
 class _Ax:
     def __init__(self):
         self.title, self.xlabel = "", ""
@@ -174,6 +181,7 @@ def _pair_app(stage=None):
     app.header_var = _Var()
     app.ax_canvas, app.ax_fresh = _Ax(), _Ax()
     app.im_canvas, app.im_fresh = _Im(), _Im()
+    app.fresh_note = _Note()
     app.mpl_canvas = _Widget(app)
     app.H = app.W = 28
     app.brain_demo = type("D", (), {"stage": stage, "header_text": lambda self: "Round 3 · stage 3 of 3: fresh comparison model (yardstick), boundary 2 of 80"})()
@@ -184,7 +192,7 @@ def test_pair_shows_both_canvases_and_both_fits_and_says_when_the_trainer_run_is
     app = _pair_app()
     kept = (4, 0.0123, np.full((28, 28), 0.5))
     DrawInteractiveApp._show_pair(app, {"k": 6, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 60, "kept_last": 4, "carried_round": True})
-    assert "held" in app.ax_canvas.title and "carried" in app.ax_canvas.title
+    assert "held" in app.ax_canvas.title and "carried" in app.ax_canvas.title and app.fresh_note.visible is False and app.ax_fresh.title.startswith("Fresh model")
     assert app.ax_canvas.xlabel == "fit 0.01230" and app.ax_fresh.xlabel == "fit 0.02000"
     assert int(app.im_canvas.a.max()) == 127 and int(app.im_fresh.a.max()) == 255
     assert app.header_var.get().startswith("Round 3")
@@ -206,3 +214,13 @@ def test_session_ticks_do_not_draw_while_the_fresh_model_trains_and_the_header_s
     DrawInteractiveApp._refresh_header(app)
     app.ax_fresh = object()
     DrawInteractiveApp._clear_fresh(app)                                  # closed: returns before touching a widget
+
+
+def test_the_fresh_panel_says_what_it_waits_for_until_the_first_pair():
+    app = _pair_app()
+    DrawInteractiveApp._clear_fresh(app)
+    assert app.fresh_note.visible is True and app.ax_fresh.title == "Fresh model"
+    DrawInteractiveApp._show_pair(app, {"k": 1, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": None, "own": 10})
+    assert app.fresh_note.visible is False
+    DrawInteractiveApp._clear_fresh(app)
+    assert app.fresh_note.visible is True
