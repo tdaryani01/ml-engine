@@ -99,3 +99,18 @@ def test_the_canvas_is_the_drawing_fit_scores_when_the_model_sees_its_target():
         assert not np.allclose(blind, scored, atol=1e-6)      # the goal without the target draws something else: the test would pass trivially otherwise
     finally:
         s.close()
+
+
+def test_fit_of_mean_canvas_is_the_session_loss_of_a_constant_canvas_and_moves_nothing(session):
+    import numpy as np
+
+    before = session.fit()
+    ref = session.fit_of_mean_canvas()
+    assert np.isfinite(ref) and ref > 0.0
+    assert session.fit_of_mean_canvas() == ref      # deterministic
+    assert session.fit() == before      # no weights moved
+    tgt = session.target()
+    same = session.app.trainer.loss_fn.step_loss(np.full_like(tgt, float(tgt.mean())), session._goal(session.train_command), int(session.cfg["closed_loop"]["max_steps"]) - 1)
+    assert ref == pytest.approx(float(same))      # one number: the loss's own terminal step on a flat canvas at the target's mean
+    blank = session.app.trainer.loss_fn.step_loss(np.zeros_like(tgt), session._goal(session.train_command), int(session.cfg["closed_loop"]["max_steps"]) - 1)
+    assert ref < blank      # the average is a better guess than nothing (target ink is sparse)
