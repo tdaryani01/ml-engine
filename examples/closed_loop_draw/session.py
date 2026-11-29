@@ -103,12 +103,16 @@ class DrawSession:
             self.tick("val")
         return float(v)
 
-    def fit_of_mean_canvas(self) -> float:
-        """The same loss ``fit`` reports, for a blank-minded drawing: a constant canvas at the mean of the training shape's target. The level check's reference (design 11a: the fit a run that learned nothing but the average would reach); a run still near the untrained fit has covered little of the way from chance to this. Scored by the session's own loss at its terminal step; no rollout, no weights touched."""
+    def fit_of_canvas(self, value: float | None = None) -> float:
+        """The same loss ``fit`` reports, for a constant canvas: ``value`` everywhere, or (None) the mean of the training shape's target. 0.0 is the blank canvas (what an untrained model nearly draws; the level check's chance); None is the average canvas. Scored by the session's own loss at its terminal step; no rollout, no weights touched."""
         tgt = self._target[self.train_command]
-        canvas = np.full_like(tgt, float(np.mean(tgt)))
+        canvas = np.full_like(tgt, float(np.mean(tgt)) if value is None else float(value))
         loss = self.app.trainer.loss_fn
         return float(loss.step_loss(canvas, self._goal(self.train_command), int(self.cfg["closed_loop"]["max_steps"]) - 1))
+
+    def fit_of_mean_canvas(self) -> float:
+        """The fit of a constant canvas at the mean of the training shape's target (design 11a's reference candidate; see ``fit_of_canvas``)."""
+        return self.fit_of_canvas(None)
 
     def canvas(self) -> np.ndarray:
         """What the model draws now for the training shape: the last frame of an inference rollout, (1, C, H, W). Does not touch the weights or the optimiser. The goal carries the training target, as the scored rollouts' goal does (``fit``): with ``closed_loop.target_conditioning`` the model sees the target image, and a goal without it would make this the picture of a different drawing than the one ``fit`` scores (without target conditioning the target is not read and the canvas is what it was)."""
