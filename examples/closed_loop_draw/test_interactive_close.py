@@ -136,3 +136,73 @@ def test_the_canvas_title_says_whose_picture_it_is():
     app.brain_demo = None      # the plain window: its own model
     app._show_canvas(x)
     assert app.ax_canvas.t == "Canvas (model)"
+
+
+# --- --brain c4: the fresh comparison model beside the trainer's, and the stage header ---
+import numpy as np
+
+
+class _Var:
+    def __init__(self, v=""):
+        self.v = v
+
+    def get(self):
+        return self.v
+
+    def set(self, v):
+        self.v = v
+
+
+class _Im:
+    def set_data(self, a):
+        self.a = a
+
+
+class _Ax:
+    def __init__(self):
+        self.title, self.xlabel = "", ""
+
+    def set_title(self, t, **k):
+        self.title = t
+
+    def set_xlabel(self, t, **k):
+        self.xlabel = t
+
+
+def _pair_app(stage=None):
+    app = _app()
+    app.header_var = _Var()
+    app.ax_canvas, app.ax_fresh = _Ax(), _Ax()
+    app.im_canvas, app.im_fresh = _Im(), _Im()
+    app.mpl_canvas = _Widget(app)
+    app.H = app.W = 28
+    app.brain_demo = type("D", (), {"stage": stage, "header_text": lambda self: "Round 3 · stage 3 of 3: fresh comparison model (yardstick), boundary 2 of 80"})()
+    return app
+
+
+def test_pair_shows_both_canvases_and_both_fits_and_says_when_the_trainer_run_is_held():
+    app = _pair_app()
+    kept = (4, 0.0123, np.full((28, 28), 0.5))
+    DrawInteractiveApp._show_pair(app, {"k": 6, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 60, "kept_last": 4, "carried_round": True})
+    assert "held" in app.ax_canvas.title and "carried" in app.ax_canvas.title
+    assert app.ax_canvas.xlabel == "fit 0.01230" and app.ax_fresh.xlabel == "fit 0.02000"
+    assert int(app.im_canvas.a.max()) == 127 and int(app.im_fresh.a.max()) == 255
+    assert app.header_var.get().startswith("Round 3")
+    DrawInteractiveApp._show_pair(app, {"k": 3, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 30, "kept_last": 4, "carried_round": False})
+    assert "held" not in app.ax_canvas.title
+    DrawInteractiveApp._show_pair(app, {"k": 3, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 30, "kept_last": 4, "carried_round": True, "went_on": "fresh"})
+    assert "fresh start" in app.ax_canvas.title and "carried" not in app.ax_canvas.title
+
+
+def test_session_ticks_do_not_draw_while_the_fresh_model_trains_and_the_header_survives_a_closed_window():
+    app = _pair_app({"kind": "fresh"})
+    assert DrawInteractiveApp._pair_mode(app) is True
+    app._canvas_title = lambda: "x"
+    DrawInteractiveApp._show_canvas(app, np.zeros((1, 1, 28, 28)))      # returns before touching the (absent) kept-run image
+    app._closing = True
+    app.header_var = type("V", (), {"get": lambda s: "", "set": lambda s, v: (_ for _ in ()).throw(tk.TclError("dead"))})()
+    DrawInteractiveApp._refresh_header(app)                               # must not raise
+    app.brain_demo = None
+    DrawInteractiveApp._refresh_header(app)
+    app.ax_fresh = object()
+    DrawInteractiveApp._clear_fresh(app)                                  # closed: returns before touching a widget
