@@ -224,3 +224,30 @@ def test_the_fresh_panel_says_what_it_waits_for_until_the_first_pair():
     assert app.fresh_note.visible is False
     DrawInteractiveApp._clear_fresh(app)
     assert app.fresh_note.visible is True
+
+
+# --- the fresh comparison model in the background: what the window hands the worker ---
+def test_the_worker_spec_is_a_snapshot_of_the_drawing_and_the_config(tmp_path):
+    import json as _json
+    from examples.closed_loop_draw.commands import resolve_command
+
+    app = _app()
+    app.cfg = {"closed_loop": {"canvas": (1, 28, 28)}, "optimization": {"seed": 3}}
+    app.brain_args = {"state_dir": str(tmp_path), "tm_root": "/tm"}
+    app.custom_target = np.full((1, 1, 28, 28), 0.5, dtype=np.float32)
+    sp = DrawInteractiveApp._fresh_spec(app, resolve_command("sketch")[0], 2100, 1)
+    _json.dumps(sp)      # goes into the job file
+    app.custom_target[:] = 0.0      # the pad changes after the round: the worker's copy does not
+    assert float(np.load(sp["target_npy"]).mean()) == 0.5 and sp["seed"] == 2100 and sp["tm_root"] == "/tm"
+    assert DrawInteractiveApp._fresh_spec(app, 99, 2101, 1)["target_npy"] is None      # a stock shape has no pad target
+
+
+def test_an_older_training_manager_without_the_background_comparison_gets_no_extra_arguments():
+    app = _app()
+
+    class Old:
+        class BrainDemo:
+            def __init__(self, a, b):
+                pass
+
+    assert DrawInteractiveApp._fresh_kwargs(app, Old) == {}

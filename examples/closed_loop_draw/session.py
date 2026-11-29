@@ -167,3 +167,14 @@ class DrawSession:
 
     def close(self) -> None:
         self.app.close()
+
+
+def build_brain_session(cfg: dict, seed: int, train_command: int, val_command: int, train_target: Any = None) -> "DrawSession":
+    """The brain window's session (one place for the window and the background worker of the fresh comparison model, so the two cannot differ): the model sees the drawing it is asked for (``target_conditioning``), and the per-boundary ring-next rollout is skipped (a recorded column only, nothing reads it)."""
+    import copy
+
+    cfg = copy.deepcopy(cfg)
+    cfg["closed_loop"]["target_conditioning"] = True
+    s = DrawSession(cfg, seed=seed, train_command=train_command, val_command=val_command, train_target=train_target)
+    s.record_ring = False
+    return s
