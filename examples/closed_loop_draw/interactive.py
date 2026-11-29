@@ -278,7 +278,7 @@ class DrawInteractiveApp:
             pass
 
     def _clear_fresh(self) -> None:
-        if self.ax_fresh is None:
+        if self._closing or self.ax_fresh is None:
             return
         self.im_fresh.set_data(np.zeros((self.H, self.W)))
         self.ax_fresh.set_title("Fresh comparison model (trains after the trainer's run)")
@@ -294,15 +294,15 @@ class DrawInteractiveApp:
         if kept is not None:
             kk, kfit, karr = kept
             held = " (the trainer's run ended earlier: its last canvas held)" if k > p.get("kept_last", kk) else ""
-            start = "carried model + earlier rounds" if p.get("carried_round") else "fresh start"
+            start = "carried model + earlier rounds" if p.get("carried_round") and p.get("went_on") != "fresh" else "fresh start"
             self.ax_canvas.set_title(f"Trainer's model ({start}), own trajectories {kk * (own // k)}{held}", fontsize=8)
-            self.im_canvas.set_data((karr * 255.0).astype(np.uint8))
+            self.im_canvas.set_data((np.clip(karr, 0.0, 1.0) * 255.0).astype(np.uint8))
             self.ax_canvas.set_xlabel(f"fit {kfit:.5f}")
         else:
             self.ax_canvas.set_title("Trainer's model: no canvas at this count", fontsize=8)
             self.ax_canvas.set_xlabel("")
         self.ax_fresh.set_title(f"Fresh comparison model, trajectories {own}", fontsize=8)
-        self.im_fresh.set_data((p["fresh"] * 255.0).astype(np.uint8))
+        self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
         self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
         self.mpl_canvas.draw_idle()
         self._refresh_header()

@@ -190,6 +190,8 @@ def test_pair_shows_both_canvases_and_both_fits_and_says_when_the_trainer_run_is
     assert app.header_var.get().startswith("Round 3")
     DrawInteractiveApp._show_pair(app, {"k": 3, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 30, "kept_last": 4, "carried_round": False})
     assert "held" not in app.ax_canvas.title
+    DrawInteractiveApp._show_pair(app, {"k": 3, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 30, "kept_last": 4, "carried_round": True, "went_on": "fresh"})
+    assert "fresh start" in app.ax_canvas.title and "carried" not in app.ax_canvas.title
 
 
 def test_session_ticks_do_not_draw_while_the_fresh_model_trains_and_the_header_survives_a_closed_window():
@@ -202,3 +204,5 @@ def test_session_ticks_do_not_draw_while_the_fresh_model_trains_and_the_header_s
     DrawInteractiveApp._refresh_header(app)                               # must not raise
     app.brain_demo = None
     DrawInteractiveApp._refresh_header(app)
+    app.ax_fresh = object()
+    DrawInteractiveApp._clear_fresh(app)                                  # closed: returns before touching a widget
