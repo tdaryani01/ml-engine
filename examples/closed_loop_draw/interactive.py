@@ -107,6 +107,9 @@ class DrawInteractiveApp:
             self._after_ids = [self.root.after(200, lambda: self._run_action(self.warmup, label="auto-warmup"))]
 
     def _build_ui(self) -> None:
+        self.header_var = tk.StringVar(value="Waiting / idle")      # --brain c4: the stage the brain demo is in, in plain words (BrainDemo.header_text)
+        if self.brain_args:
+            ttk.Label(self.root, textvariable=self.header_var, font=("TkDefaultFont", 13, "bold"), padding=(8, 6)).pack(fill=tk.X)
         top = ttk.Frame(self.root, padding=8)
         top.pack(fill=tk.X)
 
@@ -210,12 +213,14 @@ class DrawInteractiveApp:
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.fig = Figure(figsize=(7.2, 3.6), dpi=100)
-        self.ax_target = self.fig.add_subplot(1, 2, 1)
-        self.ax_canvas = self.fig.add_subplot(1, 2, 2)
+        cols = 3 if self.brain_args else 2      # --brain c4: a third picture, the fresh comparison model beside the trainer's
+        self.ax_target = self.fig.add_subplot(1, cols, 1)
+        self.ax_canvas = self.fig.add_subplot(1, cols, 2)
+        self.ax_fresh = self.fig.add_subplot(1, cols, 3) if self.brain_args else None
         for ax, title in (
             (self.ax_target, "Target"),
             (self.ax_canvas, "Canvas (model)"),
-        ):
+        ) + (((self.ax_fresh, "Fresh comparison model (trains after the trainer's run)"),) if self.brain_args else ()):
             ax.set_title(title)
             ax.set_xticks([])
             ax.set_yticks([])
@@ -232,6 +237,11 @@ class DrawInteractiveApp:
             vmin=0,
             vmax=255,
             interpolation="nearest",
+        )
+        self.im_fresh = (
+            self.ax_fresh.imshow(np.zeros((self.H, self.W)), cmap="gray", vmin=0, vmax=255, interpolation="nearest")
+            if self.ax_fresh is not None
+            else None
         )
         self.fig.tight_layout()
 
@@ -253,8 +263,55 @@ class DrawInteractiveApp:
         phase = getattr(getattr(self, "brain_demo", None), "phase", None)
         return f"Canvas ({phase})" if phase else "Canvas (model)"
 
+    def _pair_mode(self) -> bool:
+        """While the fresh comparison model trains the two pictures step together at each of its boundaries (``_show_pair``); the session's own ticks do not draw."""
+        st = getattr(getattr(self, "brain_demo", None), "stage", None)
+        return bool(st) and st.get("kind") == "fresh" and self.ax_fresh is not None
+
+    def _refresh_header(self) -> None:
+        d = getattr(self, "brain_demo", None)
+        try:
+            text = d.header_text() if d is not None and hasattr(d, "header_text") else "Waiting / idle"
+            if self.header_var.get() != text:
+                self.header_var.set(text)
+        except Exception:      # a label never stops a round (window closed, a Training Manager without the header)
+            pass
+
+    def _clear_fresh(self) -> None:
+        if self.ax_fresh is None:
+            return
+        self.im_fresh.set_data(np.zeros((self.H, self.W)))
+        self.ax_fresh.set_title("Fresh comparison model (trains after the trainer's run)")
+        self.ax_fresh.set_xlabel("")
+        self.ax_canvas.set_xlabel("")
+        self.mpl_canvas.draw_idle()
+
+    def _show_pair(self, p: dict) -> None:
+        """One boundary of the fresh comparison model: the trainer's canvas at the same count of its own training on the left (held at its last one when the trainer's run was shorter; the title says so), the fresh model's on the right, both fits under the pictures. Display only."""
+        if self._closing:
+            return
+        kept, own, k = p.get("kept"), p["own"], p["k"]
+        if kept is not None:
+            kk, kfit, karr = kept
+            held = " (the trainer's run ended earlier: its last canvas held)" if k > p.get("kept_last", kk) else ""
+            start = "carried model + earlier rounds" if p.get("carried_round") else "fresh start"
+            self.ax_canvas.set_title(f"Trainer's model ({start}), own trajectories {kk * (own // k)}{held}", fontsize=8)
+            self.im_canvas.set_data((karr * 255.0).astype(np.uint8))
+            self.ax_canvas.set_xlabel(f"fit {kfit:.5f}")
+        else:
+            self.ax_canvas.set_title("Trainer's model: no canvas at this count", fontsize=8)
+            self.ax_canvas.set_xlabel("")
+        self.ax_fresh.set_title(f"Fresh comparison model, trajectories {own}", fontsize=8)
+        self.im_fresh.set_data((p["fresh"] * 255.0).astype(np.uint8))
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
+        self.mpl_canvas.draw_idle()
+        self._refresh_header()
+        self._pump()
+
     def _show_canvas(self, nchw: np.ndarray) -> None:
         if self._closing:
+            return
+        if self._pair_mode():
             return
         title = self._canvas_title()
         if self.ax_canvas.get_title() != title:
@@ -687,6 +744,7 @@ class DrawInteractiveApp:
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
         self.status_var.set(line[:200])
+        self._refresh_header()
         self._pump()
 
     def _brain_make_session(self, shape: int, seed: int, val_shape: int):
@@ -703,6 +761,8 @@ class DrawInteractiveApp:
             self._brain_calls += 1
             if self._stop_requested:
                 raise _BrainStopped()
+            if self._brain_calls % 5 == 0:
+                self._refresh_header()
             if self._brain_calls % 5 == 0:      # a round takes minutes: say what it is doing and move the bar (the bar is an estimate: about 500 steps of training and rollouts per run)
                 self.status_var.set(f"working: {self._brain_calls} steps so far in this run ({'training' if kind == 'train' else 'checking the result'})")
                 self._set_progress(min(self._brain_calls / 500.0, 1.0))
@@ -728,6 +788,8 @@ class DrawInteractiveApp:
             fresh = not any(Path(self.brain_args["state_dir"]).glob("*")) if Path(self.brain_args["state_dir"]).exists() else True
             self.brain_demo = draw_window.BrainDemo(os.path.join(root, "maze"), self.cfg, self.brain_args["state_dir"], unit, STOCK_COMMAND_IDS, self._brain_make_session, self._brain_log, bars_path=self.brain_args.get("bars_file"), unit_by_shape=self._brain_units(), baseline_skills=True)
             self._brain_log("This window starts from a fresh state: nothing is remembered yet. Every number here is how well the model draws the drawing it is trained on (lower is better)." if fresh else "This window continues its saved state: the model and what the brain learned are kept. Every number is how well the model draws the drawing it is trained on (lower is better).")
+        if hasattr(self.brain_demo, "pair_cb"):      # an older Training Manager checkout has none: the window then shows no pair
+            self.brain_demo.pair_cb = self._show_pair
         return self.brain_demo
 
     def _brain_units(self) -> dict | None:
@@ -753,6 +815,7 @@ class DrawInteractiveApp:
         self._save_drawing(name)
         try:
             d = self._brain_demo()
+            self._clear_fresh()
             self._brain_log(f"--- train on your drawing ({name}): {'continues from where it got to, if it has been here before' if resume else 'fresh'} ---")
             d.try_drawing(resolve_command("sketch")[0], name, resume=resume)
         except _BrainStopped:
