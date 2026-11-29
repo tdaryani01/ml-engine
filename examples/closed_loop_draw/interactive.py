@@ -212,7 +212,7 @@ class DrawInteractiveApp:
         right = ttk.Frame(body)
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.fig = Figure(figsize=(7.2, 3.6), dpi=100)
+        self.fig = Figure(figsize=(8.4 if self.brain_args else 7.2, 3.6), dpi=100)
         cols = 3 if self.brain_args else 2      # --brain c4: a third picture, the fresh comparison model beside the trainer's
         self.ax_target = self.fig.add_subplot(1, cols, 1)
         self.ax_canvas = self.fig.add_subplot(1, cols, 2)
@@ -220,7 +220,7 @@ class DrawInteractiveApp:
         for ax, title in (
             (self.ax_target, "Target"),
             (self.ax_canvas, "Canvas (model)"),
-        ) + (((self.ax_fresh, "Fresh comparison model (trains after the trainer's run)"),) if self.brain_args else ()):
+        ) + (((self.ax_fresh, "Fresh model"),) if self.brain_args else ()):
             ax.set_title(title)
             ax.set_xticks([])
             ax.set_yticks([])
@@ -240,6 +240,11 @@ class DrawInteractiveApp:
         )
         self.im_fresh = (
             self.ax_fresh.imshow(np.zeros((self.H, self.W)), cmap="gray", vmin=0, vmax=255, interpolation="nearest")
+            if self.ax_fresh is not None
+            else None
+        )
+        self.fresh_note = (      # the fresh panel before its model has started: a black square looks broken, so it says what it waits for
+            self.ax_fresh.text(0.5, 0.5, "starts after\nthe trainer's run", transform=self.ax_fresh.transAxes, ha="center", va="center", color="white", fontsize=9)
             if self.ax_fresh is not None
             else None
         )
@@ -281,7 +286,9 @@ class DrawInteractiveApp:
         if self._closing or self.ax_fresh is None:
             return
         self.im_fresh.set_data(np.zeros((self.H, self.W)))
-        self.ax_fresh.set_title("Fresh comparison model (trains after the trainer's run)")
+        self.ax_fresh.set_title("Fresh model")
+        if self.fresh_note is not None:
+            self.fresh_note.set_visible(True)
         self.ax_fresh.set_xlabel("")
         self.ax_canvas.set_xlabel("")
         self.mpl_canvas.draw_idle()
@@ -293,15 +300,17 @@ class DrawInteractiveApp:
         kept, own, k = p.get("kept"), p["own"], p["k"]
         if kept is not None:
             kk, kfit, karr = kept
-            held = " (the trainer's run ended earlier: its last canvas held)" if k > p.get("kept_last", kk) else ""
-            start = "carried model + earlier rounds" if p.get("carried_round") and p.get("went_on") != "fresh" else "fresh start"
-            self.ax_canvas.set_title(f"Trainer's model ({start}), own trajectories {kk * (own // k)}{held}", fontsize=8)
+            held = "\nheld: its run ended earlier" if k > p.get("kept_last", kk) else ""
+            start = "carried" if p.get("carried_round") and p.get("went_on") != "fresh" else "fresh start"
+            self.ax_canvas.set_title(f"Trainer ({start}), {kk * (own // k)} traj.{held}", fontsize=8)
             self.im_canvas.set_data((np.clip(karr, 0.0, 1.0) * 255.0).astype(np.uint8))
             self.ax_canvas.set_xlabel(f"fit {kfit:.5f}")
         else:
-            self.ax_canvas.set_title("Trainer's model: no canvas at this count", fontsize=8)
+            self.ax_canvas.set_title("Trainer: no canvas at this count", fontsize=8)
             self.ax_canvas.set_xlabel("")
-        self.ax_fresh.set_title(f"Fresh comparison model, trajectories {own}", fontsize=8)
+        self.ax_fresh.set_title(f"Fresh model, {own} traj.", fontsize=8)
+        if self.fresh_note is not None:
+            self.fresh_note.set_visible(False)
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
         self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
         self.mpl_canvas.draw_idle()
