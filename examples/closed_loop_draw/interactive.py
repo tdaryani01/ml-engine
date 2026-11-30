@@ -757,12 +757,9 @@ class DrawInteractiveApp:
         self._pump()
 
     def _brain_make_session(self, shape: int, seed: int, val_shape: int):
-        from examples.closed_loop_draw.session import DrawSession
+        from examples.closed_loop_draw.session import build_brain_session
 
-        cfg = copy.deepcopy(self.cfg)
-        cfg["closed_loop"]["target_conditioning"] = True      # the brain window's model sees the drawing it is asked for (a learned map of the target image into its goal), so one model can learn many drawings; the plain window is unchanged
-        s = DrawSession(cfg, seed=seed, train_command=shape, val_command=val_shape, train_target=self.custom_target if shape == resolve_command("sketch")[0] else None)
-        s.record_ring = False      # the window skips the ring-next rollout per boundary (a recorded column only, nothing reads it): faster rounds; the stage runs keep it
+        s = build_brain_session(self.cfg, seed, shape, val_shape, self.custom_target if shape == resolve_command("sketch")[0] else None)      # the same builder the background worker of the fresh comparison model uses
         self._brain_calls = 0
         self._show_target(s.target())
 
@@ -782,6 +779,48 @@ class DrawInteractiveApp:
         s.tick = tick
         return s
 
+    def _fresh_kwargs(self, draw_window) -> dict:
+        """The background comparison, when this Training Manager checkout has it (an older one trains the comparison model in line)."""
+        import inspect
+
+        ok = "fresh_launcher" in inspect.signature(draw_window.BrainDemo.__init__).parameters
+        if ok:
+            self._after_ids = getattr(self, "_after_ids", []) + [self.root.after(3000, self._fresh_tick)]
+        return {"fresh_spec": self._fresh_spec, "fresh_launcher": self._fresh_launch, "wait_cb": self._pump} if ok else {}
+
+    def _fresh_spec(self, shape: int, seed: int, val_shape: int) -> dict:
+        """What the background worker needs to build the session of the fresh comparison model, snapshotted now (the pad may change before it runs)."""
+        d = Path(self.brain_args["state_dir"]) / "fresh"
+        d.mkdir(parents=True, exist_ok=True)
+        tgt = self.custom_target if shape == resolve_command("sketch")[0] else None
+        path = None
+        if tgt is not None:
+            path = str(d / f"target_{seed}_{shape}.npy")
+            np.save(path, np.asarray(tgt))
+        return {"cfg": json.loads(json.dumps(self.cfg, default=str)), "seed": int(seed), "shape": int(shape), "val": int(val_shape), "target_npy": path, "tm_root": self.brain_args["tm_root"]}
+
+    def _fresh_launch(self, job_path) -> None:
+        """Start the worker process (one thread of BLAS, as the in-line comparison ran at the window's setting; the values are bit-equal to the in-line run at one thread)."""
+        import subprocess
+
+        env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONPATH=os.pathsep.join([str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH", "")]))
+        log = open(Path(job_path).with_suffix(".log"), "ab")
+        self._fresh_procs = getattr(self, "_fresh_procs", [])
+        self._fresh_procs.append(subprocess.Popen([sys.executable, "-m", "examples.closed_loop_draw.fresh_worker", str(job_path)], env=env, stdout=log, stderr=log, cwd=str(Path(__file__).resolve().parents[2])))
+
+    def _fresh_tick(self) -> None:
+        """Every few seconds: merge the comparisons that have ended (the window does it too at each round)."""
+        if self._closing:
+            return
+        try:
+            if self.brain_demo is not None and not self.busy:
+                for n in self.brain_demo.poll_background():
+                    self._brain_log(f"the fresh comparison of round {n} has ended")
+                self._refresh_header()
+        except Exception as e:
+            print(f"fresh tick: {type(e).__name__}: {e}")
+        self._after_ids = getattr(self, "_after_ids", []) + [self.root.after(3000, self._fresh_tick)]
+
     def _brain_demo(self):
         if self.brain_demo is None:
             root = self.brain_args["tm_root"]
@@ -795,7 +834,7 @@ class DrawInteractiveApp:
             if self.brain_args.get("null_result"):
                 unit = json.loads(Path(self.brain_args["null_result"]).read_text())["noise_unit"]["unit"]
             fresh = not any(Path(self.brain_args["state_dir"]).glob("*")) if Path(self.brain_args["state_dir"]).exists() else True
-            self.brain_demo = draw_window.BrainDemo(os.path.join(root, "maze"), self.cfg, self.brain_args["state_dir"], unit, STOCK_COMMAND_IDS, self._brain_make_session, self._brain_log, bars_path=self.brain_args.get("bars_file"), unit_by_shape=self._brain_units(), baseline_skills=True)
+            self.brain_demo = draw_window.BrainDemo(os.path.join(root, "maze"), self.cfg, self.brain_args["state_dir"], unit, STOCK_COMMAND_IDS, self._brain_make_session, self._brain_log, bars_path=self.brain_args.get("bars_file"), unit_by_shape=self._brain_units(), baseline_skills=True, **self._fresh_kwargs(draw_window))
             self._brain_log("This window starts from a fresh state: nothing is remembered yet. Every number here is how well the model draws the drawing it is trained on (lower is better)." if fresh else "This window continues its saved state: the model and what the brain learned are kept. Every number is how well the model draws the drawing it is trained on (lower is better).")
         if hasattr(self.brain_demo, "pair_cb"):      # an older Training Manager checkout has none: the window then shows no pair
             self.brain_demo.pair_cb = self._show_pair
