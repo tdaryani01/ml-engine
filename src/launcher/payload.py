@@ -167,6 +167,8 @@ def _from_pipeline(spec: SupervisedFitSpec, *, work_dir: Path, restore: Path | N
         # writes num_classes=2 ("two classes"); with two outputs the fit dies on a shape mismatch.
         arch["num_classes"] = 1
     arch.setdefault("backend", spec.backend)
+    if spec.p_dropout:      # the spec's dropout reaches the pipeline route as the clip does (a spec at 0.0, the default, leaves the pipeline's own value)
+        arch["p_dropout"] = float(spec.p_dropout)
     arch.setdefault("p_dropout", 0.0)
     arch.setdefault("use_batch_norm", False)
     arch.setdefault("bn_momentum", 0.9)
