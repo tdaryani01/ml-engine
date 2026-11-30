@@ -35,5 +35,7 @@ def test_the_pipelines_own_dropout_stays_when_the_spec_has_none_and_the_spec_win
     spec = _spec(tmp_path)
     spec.pipeline["architecture"]["p_dropout"] = 0.4
     assert build_pipeline_payload(spec, work_dir=tmp_path / "w")["architecture"]["p_dropout"] == 0.4
-    spec.p_dropout = 0.1
+    import dataclasses
+
+    spec = dataclasses.replace(spec, p_dropout=0.1)
     assert build_pipeline_payload(spec, work_dir=tmp_path / "w")["architecture"]["p_dropout"] == 0.1
