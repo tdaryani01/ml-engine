@@ -53,7 +53,7 @@ class SupervisedFitSpec:
     checkpoint_every: int = DEFAULT_CHECKPOINT_EVERY
     train_split: float = 0.7
     val_split: float = 0.15
-    p_dropout: float = 0.0
+    p_dropout: float | None = None  # None = not set (a pipeline's own value stands, else 0.0); 0.0 is a request for no dropout
     lam_l1: float = 0.0
     lam_l2: float = 0.0
     use_batch_norm: bool = False
@@ -167,7 +167,7 @@ def _from_pipeline(spec: SupervisedFitSpec, *, work_dir: Path, restore: Path | N
         # writes num_classes=2 ("two classes"); with two outputs the fit dies on a shape mismatch.
         arch["num_classes"] = 1
     arch.setdefault("backend", spec.backend)
-    if spec.p_dropout:      # the spec's dropout reaches the pipeline route as the clip does (a spec at 0.0, the default, leaves the pipeline's own value)
+    if spec.p_dropout is not None:      # the spec's dropout reaches the pipeline route as the clip does (None leaves the pipeline's own value; 0.0 is a request for none)
         arch["p_dropout"] = float(spec.p_dropout)
     arch.setdefault("p_dropout", 0.0)
     arch.setdefault("use_batch_norm", False)
@@ -231,7 +231,7 @@ def build_pipeline_payload(
         "backend": spec.backend,
         "num_classes": int(spec.num_classes),
         "hidden_layers": [int(h) for h in spec.hidden_layers] if spec.model_type not in ("mhsa", "cnn") else [],
-        "p_dropout": float(spec.p_dropout),
+        "p_dropout": 0.0 if spec.p_dropout is None else float(spec.p_dropout),
         "use_batch_norm": bool(spec.use_batch_norm),
         "bn_momentum": 0.9,
     }
