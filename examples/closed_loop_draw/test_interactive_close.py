@@ -251,3 +251,13 @@ def test_an_older_training_manager_without_the_background_comparison_gets_no_ext
                 pass
 
     assert DrawInteractiveApp._fresh_kwargs(app, Old) == {}
+
+
+def test_a_finished_background_comparison_puts_its_picture_number_and_round_in_the_panel_and_the_next_try_keeps_it():
+    app = _pair_app()
+    app._last_pair = None
+    kept = (4, 0.0123, np.full((28, 28), 0.5))
+    DrawInteractiveApp._show_pair(app, {"k": 6, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 60, "kept_last": 4, "round": 127, "finished": True})
+    assert "round 127" in app.ax_fresh.title and app.ax_fresh.xlabel == "fit 0.02000" and int(app.im_fresh.a.max()) == 255 and app.fresh_note.visible is False
+    DrawInteractiveApp._clear_fresh(app)      # the next try starts: the last finished comparison stays
+    assert "round 127" in app.ax_fresh.title and int(app.im_fresh.a.max()) == 255
