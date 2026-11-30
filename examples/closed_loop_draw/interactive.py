@@ -285,6 +285,8 @@ class DrawInteractiveApp:
     def _clear_fresh(self) -> None:
         if self._closing or self.ax_fresh is None:
             return
+        if getattr(self, "_last_pair", None) is not None:      # the last FINISHED comparison stays while the next one trains (owner 2026-11-30): its title names its round
+            return
         self.im_fresh.set_data(np.zeros((self.H, self.W)))
         self.ax_fresh.set_title("Fresh model")
         if self.fresh_note is not None:
@@ -298,17 +300,20 @@ class DrawInteractiveApp:
         if self._closing:
             return
         kept, own, k = p.get("kept"), p["own"], p["k"]
+        if p.get("finished"):
+            self._last_pair = p      # a comparison that ended in the background: shown now and kept
         if kept is not None:
             kk, kfit, karr = kept
             held = "\nheld: its run ended earlier" if k > p.get("kept_last", kk) else ""
             start = "carried" if p.get("carried_round") and p.get("went_on") != "fresh" else "fresh start"
-            self.ax_canvas.set_title(f"Trainer ({start}), {kk * (own // k)} traj.{held}", fontsize=8)
+            rd = f"round {p['round']}, " if p.get("round") else ""
+            self.ax_canvas.set_title(f"Trainer ({rd}{start}), {kk * (own // k)} traj.{held}", fontsize=8)
             self.im_canvas.set_data((np.clip(karr, 0.0, 1.0) * 255.0).astype(np.uint8))
             self.ax_canvas.set_xlabel(f"fit {kfit:.5f}")
         else:
             self.ax_canvas.set_title("Trainer: no canvas at this count", fontsize=8)
             self.ax_canvas.set_xlabel("")
-        self.ax_fresh.set_title(f"Fresh model, {own} traj.", fontsize=8)
+        self.ax_fresh.set_title(f"Fresh model, round {p['round']}, {own} traj." if p.get("round") else f"Fresh model, {own} traj.", fontsize=8)
         if self.fresh_note is not None:
             self.fresh_note.set_visible(False)
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
