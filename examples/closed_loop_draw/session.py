@@ -57,7 +57,7 @@ def _copyable(v: Any) -> bool:
 
 
 class DrawSession:
-    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None) -> None:
+    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None, dropout: float | None = None, input_clip_sd: float | None = None) -> None:
         self.cfg = copy.deepcopy(load_config(cfg) if isinstance(cfg, (str, Path)) else cfg)      # always a copy: the setters below write into it, and the caller's dict must not change
         if weight_decay is not None or batch_size is not None or shape:      # the window's setup knobs (design 4c (1), (4), (9), 13, 13a)
             if weight_decay is not None:
@@ -80,6 +80,10 @@ class DrawSession:
         self.seed, self.train_command, self.val_command = int(seed), int(train_command), int(val_command)
         self.app = assemble(self.cfg, seed=self.seed)
         self.lr = float(lr if lr is not None else self.app.lr)
+        if dropout is not None:      # the window's setting acts (design 4c (4): dropout on/off and tighter input clipping, acted on between runs)
+            self.set_dropout(dropout)
+        if input_clip_sd is not None:
+            self.set_input_clip(input_clip_sd)
         self.trained = 0
         self.tick = None            # optional callback ``tick(kind)`` after each train trajectory (kind 'train') and each val rollout ('val'): the window pumps its events there; it may raise to stop the run
         self._ids = {c: np.full(self.app.batch_size, c, dtype=np.int64) for c in (self.train_command, self.val_command)}
@@ -206,6 +210,34 @@ class DrawSession:
         self._ids = {c: np.full(b, c, dtype=np.int64) for c in self._ids}
         for c in self._target:
             self._target[c] = np.repeat(self._target[c][:1], b, axis=0)
+
+    @property
+    def dropout(self) -> float:
+        return float((self.cfg.get("regularization") or {}).get("dropout") or 0.0)
+
+    def set_dropout(self, p: float) -> None:
+        """Dropout on the CNN's hidden dense layers (``CNNNetwork.p_dropout``, read at every training forward; 0 = off). The MHSA has none (``mhsa_network`` fixes ``p_dropout=0.0``), so the knob reaches the CNN only; a CNN with no hidden dense layer (no ``dense_head``) has nothing to drop, and the call then changes nothing. Weights and moments are untouched."""
+        p = float(p)
+        if not (0.0 <= p < 1.0):
+            raise ValueError(f"dropout must be a number in [0, 1), got {p!r}")
+        self.cfg.setdefault("regularization", {})["dropout"] = p
+        self.app.cnn.p_dropout = p
+
+    @property
+    def input_clip_sd(self) -> float | None:
+        v = (self.cfg.get("ingestion") or {}).get("input_clip_sd")
+        return None if v is None else float(v)
+
+    def set_input_clip(self, sd: float | None) -> None:
+        """Clip what the CNN sees (the canvas it is shown) at ``sd`` standard deviations of that observation around its mean, per call (None = off, the default). The same knob the data engine calls ``input_clip_sd``, applied to the draw's only input."""
+        if sd is not None:
+            sd = float(sd)
+            if not (sd > 0.0 and np.isfinite(sd)):
+                raise ValueError(f"input clip must be a positive number of sd (or None for off), got {sd!r}")
+        self.cfg.setdefault("ingestion", {})["input_clip_sd"] = sd
+        enc = getattr(self.app, "encoder", None)
+        if enc is not None:
+            enc.clip_sd = sd
 
     def set_lr(self, lr: float) -> None:
         self.lr = float(lr)

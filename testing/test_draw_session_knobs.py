@@ -132,3 +132,55 @@ def test_restore_refuses_a_fork_of_another_model_shape(monkeypatch):
     with pytest.raises(ValueError, match="different model shape"):
         a.restore(f)
     a.restore(S.Fork(state={"w": np.zeros((4, 4))}, extra={}))
+
+
+def test_set_dropout_reaches_the_cnn_and_refuses_a_bad_value(monkeypatch):
+    s, seen = _build(monkeypatch)
+    s.app.cnn.p_dropout = 0.0
+    s.set_dropout(0.3)
+    assert s.app.cnn.p_dropout == 0.3 and s.dropout == 0.3 and seen["cfg"]["regularization"]["dropout"] == 0.3
+    for bad in (-0.1, 1.0, float("nan")):
+        with pytest.raises(ValueError):
+            s.set_dropout(bad)
+    assert s.app.cnn.p_dropout == 0.3
+
+
+def test_set_input_clip_reaches_the_encoder_and_none_is_off(monkeypatch):
+    s, _ = _build(monkeypatch)
+    s.app.encoder = types.SimpleNamespace(clip_sd=None)
+    s.set_input_clip(4.0)
+    assert s.app.encoder.clip_sd == 4.0 and s.input_clip_sd == 4.0
+    s.set_input_clip(None)
+    assert s.app.encoder.clip_sd is None and s.input_clip_sd is None
+    for bad in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValueError):
+            s.set_input_clip(bad)
+
+
+def test_the_encoder_clips_at_sd_around_the_mean_and_off_is_the_input_it_always_was():
+    from examples.closed_loop_draw.cnn_encoder import CnnUpstreamEncoder
+    seen = []
+    cnn = types.SimpleNamespace(layers=[], _dense_w_indices=[], _forward=lambda obs, training, cache: (seen.append(obs.copy()), np.zeros((obs.shape[0], 2), dtype=np.float32))[1])
+    enc = CnnUpstreamEncoder(cnn)
+    obs = np.zeros((1, 1, 4, 4), dtype=np.float32); obs[0, 0, 0, 0] = 100.0
+    enc.encode(obs)
+    assert seen[-1].max() == 100.0
+    enc.clip_sd = 1.0
+    enc.encode(obs)
+    assert seen[-1].max() < 100.0 and seen[-1].max() == pytest.approx(obs.mean() + obs.std(), rel=1e-5)
+
+
+def test_real_engine_dropout_and_clip_are_reachable_on_a_built_session():
+    cfg = A.load_config("examples/closed_loop_draw/config_draw_smoke.yaml")
+    ids = sorted(S.STOCK_COMMAND_IDS)
+    try:
+        s = S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1], dropout=0.2, input_clip_sd=5.0)
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
+    try:
+        assert s.app.cnn.p_dropout == 0.2 and s.app.encoder.clip_sd == 5.0
+        s.train(1)
+    finally:
+        s.close()
