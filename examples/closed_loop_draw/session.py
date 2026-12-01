@@ -12,6 +12,7 @@ Tests: test_session.py. The guards run on stand-in parts (no kernels, no assets)
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +58,7 @@ def _copyable(v: Any) -> bool:
 
 
 class DrawSession:
-    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None) -> None:
+    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None, dropout: float | None = None, input_clip_sd: float | None = None) -> None:
         self.cfg = copy.deepcopy(load_config(cfg) if isinstance(cfg, (str, Path)) else cfg)      # always a copy: the setters below write into it, and the caller's dict must not change
         if weight_decay is not None or batch_size is not None or shape:      # the window's setup knobs (design 4c (1), (4), (9), 13, 13a)
             if weight_decay is not None:
@@ -80,6 +81,10 @@ class DrawSession:
         self.seed, self.train_command, self.val_command = int(seed), int(train_command), int(val_command)
         self.app = assemble(self.cfg, seed=self.seed)
         self.lr = float(lr if lr is not None else self.app.lr)
+        if dropout is not None:      # the window's setting acts (design 4c (4): dropout on/off and tighter input clipping, acted on between runs)
+            self.set_dropout(dropout)
+        if input_clip_sd is not None:
+            self.set_input_clip(input_clip_sd)
         self.trained = 0
         self.tick = None            # optional callback ``tick(kind)`` after each train trajectory (kind 'train') and each val rollout ('val'): the window pumps its events there; it may raise to stop the run
         self._ids = {c: np.full(self.app.batch_size, c, dtype=np.int64) for c in (self.train_command, self.val_command)}
@@ -101,18 +106,33 @@ class DrawSession:
                 self.tick("train")
         return out
 
+    @contextlib.contextmanager
+    def _evaluating(self):
+        """Dropout is off while a loss is READ (val, fit, canvas): a regulariser of the training step, never of a measurement. The no-update rollouts still run the training forward (its caches feed the backward pass), so the probability itself is set to zero for the read and restored on exit, errors included. The input clip is applied in training and evaluation alike: every forward the session makes (rollouts, the probe) goes through ``CnnUpstreamEncoder.clip``."""
+        cnn = getattr(self.app, "cnn", None)
+        old = getattr(cnn, "p_dropout", None)
+        if old is not None:
+            cnn.p_dropout = 0.0
+        try:
+            yield
+        finally:
+            if old is not None:
+                cnn.p_dropout = old
+
     def val(self, k: int = 1) -> float:
         """Mean terminal loss of k no-update rollouts on the held-out shape (identical rollouts: the draw has no sampling noise)."""
         vals = []
-        for _ in range(max(1, int(k))):
-            vals.append(terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.val_command), lr=self.lr, apply_updates=False)))
-            if self.tick is not None:
-                self.tick("val")
+        with self._evaluating():
+            for _ in range(max(1, int(k))):
+                vals.append(terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.val_command), lr=self.lr, apply_updates=False)))
+                if self.tick is not None:
+                    self.tick("val")
         return float(np.mean(vals))
 
     def fit(self) -> float:
         """Terminal loss of one no-update rollout on the TRAINING shape's own target: the fit to the trained drawing, NOT held out (the draw is deterministic, one fixed target, no sampling). The draw test is judged on this; ``val`` (the ring-next shape) stays as a recorded column."""
-        v = terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.train_command), lr=self.lr, apply_updates=False))
+        with self._evaluating():
+            v = terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.train_command), lr=self.lr, apply_updates=False))
         if self.tick is not None:
             self.tick("val")
         return float(v)
@@ -130,8 +150,19 @@ class DrawSession:
 
     def canvas(self) -> np.ndarray:
         """What the model draws now for the training shape: the last frame of an inference rollout, (1, C, H, W). Does not touch the weights or the optimiser. The goal carries the training target, as the scored rollouts' goal does (``fit``): with ``closed_loop.target_conditioning`` the model sees the target image, and a goal without it would make this the picture of a different drawing than the one ``fit`` scores (without target conditioning the target is not read and the canvas is what it was)."""
-        frames = self.app.trainer.rollout_eval(goal=DrawGoal(command_ids=self._ids[self.train_command][:1], target=self._target[self.train_command][:1])).extras["frames"]
+        with self._evaluating():
+            frames = self.app.trainer.rollout_eval(goal=DrawGoal(command_ids=self._ids[self.train_command][:1], target=self._target[self.train_command][:1])).extras["frames"]
         return frames[-1]
+
+    def probe(self, sd: float = 17.5, seed: int = 0) -> dict[str, Any]:
+        """P42 (TM design 8a): ``src.probe_forward`` on this session's own CNN forward pass (``app.cnn.predict``, the engine's, never a hand-made one), over the observations of an inference rollout on the held-out shape. Read-only: weights, optimiser and the session's state are untouched."""
+        from src.probe_forward import probe_forward
+
+        enc = self.app.encoder
+        with self._evaluating():
+            frames = self.app.trainer.rollout_eval(goal=self._goal(self.val_command)).extras["frames"]
+            X = np.concatenate([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
+            return probe_forward(lambda a: self.app.cnn.predict(enc.clip(a)), X, sd=sd, seed=seed)      # the same clip as in training, then the engine's own predict
 
     def target(self) -> np.ndarray:
         return self._target[self.train_command][:1]
@@ -206,6 +237,34 @@ class DrawSession:
         self._ids = {c: np.full(b, c, dtype=np.int64) for c in self._ids}
         for c in self._target:
             self._target[c] = np.repeat(self._target[c][:1], b, axis=0)
+
+    @property
+    def dropout(self) -> float:
+        return float((self.cfg.get("regularization") or {}).get("dropout") or 0.0)
+
+    def set_dropout(self, p: float) -> None:
+        """Dropout on the CNN's hidden dense layers (``CNNNetwork.p_dropout``, read at every training forward; 0 = off). The MHSA has none (``mhsa_network`` fixes ``p_dropout=0.0``), so the knob reaches the CNN only; a CNN with no hidden dense layer (no ``dense_head``) has nothing to drop, and the call then changes nothing. Weights and moments are untouched."""
+        p = float(p)
+        if not (0.0 <= p < 1.0):
+            raise ValueError(f"dropout must be a number in [0, 1), got {p!r}")
+        self.cfg.setdefault("regularization", {})["dropout"] = p
+        self.app.cnn.p_dropout = p
+
+    @property
+    def input_clip_sd(self) -> float | None:
+        v = (self.cfg.get("ingestion") or {}).get("input_clip_sd")
+        return None if v is None else float(v)
+
+    def set_input_clip(self, sd: float | None) -> None:
+        """Clip what the CNN sees (the canvas it is shown) at ``sd`` standard deviations of that observation around its mean, per call (None = off, the default). The same knob the data engine calls ``input_clip_sd``, applied to the draw's only input."""
+        if sd is not None:
+            sd = float(sd)
+            if not (sd > 0.0 and np.isfinite(sd)):
+                raise ValueError(f"input clip must be a positive number of sd (or None for off), got {sd!r}")
+        self.cfg.setdefault("ingestion", {})["input_clip_sd"] = sd
+        enc = getattr(self.app, "encoder", None)
+        if enc is not None:
+            enc.clip_sd = sd
 
     def set_lr(self, lr: float) -> None:
         self.lr = float(lr)

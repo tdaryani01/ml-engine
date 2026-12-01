@@ -132,3 +132,153 @@ def test_restore_refuses_a_fork_of_another_model_shape(monkeypatch):
     with pytest.raises(ValueError, match="different model shape"):
         a.restore(f)
     a.restore(S.Fork(state={"w": np.zeros((4, 4))}, extra={}))
+
+
+def test_set_dropout_reaches_the_cnn_and_refuses_a_bad_value(monkeypatch):
+    s, seen = _build(monkeypatch)
+    s.app.cnn.p_dropout = 0.0
+    s.set_dropout(0.3)
+    assert s.app.cnn.p_dropout == 0.3 and s.dropout == 0.3 and seen["cfg"]["regularization"]["dropout"] == 0.3
+    for bad in (-0.1, 1.0, float("nan")):
+        with pytest.raises(ValueError):
+            s.set_dropout(bad)
+    assert s.app.cnn.p_dropout == 0.3
+
+
+def test_set_input_clip_reaches_the_encoder_and_none_is_off(monkeypatch):
+    s, _ = _build(monkeypatch)
+    s.app.encoder = types.SimpleNamespace(clip_sd=None)
+    s.set_input_clip(4.0)
+    assert s.app.encoder.clip_sd == 4.0 and s.input_clip_sd == 4.0
+    s.set_input_clip(None)
+    assert s.app.encoder.clip_sd is None and s.input_clip_sd is None
+    for bad in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValueError):
+            s.set_input_clip(bad)
+
+
+def test_the_encoder_clips_at_sd_around_the_mean_and_off_is_the_input_it_always_was():
+    from examples.closed_loop_draw.cnn_encoder import CnnUpstreamEncoder
+    seen = []
+    cnn = types.SimpleNamespace(layers=[], _dense_w_indices=[], _forward=lambda obs, training, cache: (seen.append(obs.copy()), np.zeros((obs.shape[0], 2), dtype=np.float32))[1])
+    enc = CnnUpstreamEncoder(cnn)
+    obs = np.zeros((1, 1, 4, 4), dtype=np.float32); obs[0, 0, 0, 0] = 100.0
+    enc.encode(obs)
+    assert seen[-1].max() == 100.0
+    enc.clip_sd = 1.0
+    enc.encode(obs)
+    assert seen[-1].max() < 100.0 and seen[-1].max() == pytest.approx(obs.mean() + obs.std(), rel=1e-5)
+
+
+def test_real_engine_dropout_and_clip_are_reachable_on_a_built_session():
+    cfg = A.load_config("examples/closed_loop_draw/config_draw_smoke.yaml")
+    ids = sorted(S.STOCK_COMMAND_IDS)
+    try:
+        s = S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1], dropout=0.2, input_clip_sd=5.0)
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
+    try:
+        assert s.app.cnn.p_dropout == 0.2 and s.app.encoder.clip_sd == 5.0
+        s.train(1)
+    finally:
+        s.close()
+
+
+def _real_session(**kw):
+    cfg = A.load_config("examples/closed_loop_draw/config_draw_smoke.yaml")
+    cfg["cnn_encoder"]["dense_head"] = [16]      # a hidden dense layer: dropout only reaches hidden dense layers (the smoke config has none)
+    ids = sorted(S.STOCK_COMMAND_IDS)
+    try:
+        return S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1], **kw), cfg
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
+
+
+def test_real_engine_dropout_acts_in_the_training_step_and_is_off_while_a_loss_is_read():
+    s0, _ = _real_session()
+    s1, _ = _real_session(dropout=0.9)
+    try:
+        l0, l1 = s0.train(1), s1.train(1)
+        assert l0 != l1      # the same seed and data: only dropout differs, and the training step feels it
+        v = [s1.val() for _ in range(3)]
+        f = [s1.fit() for _ in range(2)]
+        assert len(set(v)) == 1 and len(set(f)) == 1      # a measurement is not a dropout draw: identical reads
+        assert s1.app.cnn.p_dropout == 0.9 and s1.dropout == 0.9      # restored after the read
+        c = s1.canvas()
+        assert s1.app.cnn.p_dropout == 0.9 and np.array_equal(c, s1.canvas())
+    finally:
+        s0.close(); s1.close()
+
+
+def test_real_engine_clip_applies_in_the_training_step_and_to_the_read_alike():
+    s0, _ = _real_session()
+    s1, _ = _real_session(input_clip_sd=0.01)
+    try:
+        assert s0.val() != s1.val()      # an almost-flat clipped observation is a different forward than the unclipped one, in the read too
+        assert s0.train(1) != s1.train(1)
+    finally:
+        s0.close(); s1.close()
+
+
+def test_real_engine_the_callers_config_dict_is_never_mutated_by_the_setters():
+    import copy
+    s, cfg = _real_session()
+    try:
+        before = copy.deepcopy(cfg)
+        s.set_dropout(0.3)
+        s.set_input_clip(4.0)
+        assert cfg == before and s.cfg["regularization"]["dropout"] == 0.3 and s.cfg["ingestion"]["input_clip_sd"] == 4.0
+    finally:
+        s.close()
+
+
+def test_real_engine_probe_reads_the_cnns_own_forward_and_changes_nothing():
+    s, _ = _real_session(dropout=0.5)
+    try:
+        s.train(1)
+        before = [w.copy() for w in s.app.cnn.weights]
+        v0 = s.val()
+        r = s.probe(sd=17.5, seed=1)
+        assert r["rows"] >= 1 and r["non_finite_rows"] == 0 and r["median_movement"] > 0.0 and r == s.probe(sd=17.5, seed=1)      # deterministic in the seed
+        assert all(np.array_equal(a, b) for a, b in zip(before, s.app.cnn.weights)) and s.val() == v0 and s.app.cnn.p_dropout == 0.5
+    finally:
+        s.close()
+
+
+def test_real_engine_clip_reaches_the_forward_in_training_evaluation_and_the_probe_alike():
+    s, _ = _real_session(input_clip_sd=0.5)
+    try:
+        enc, cnn = s.app.encoder, s.app.cnn
+        outs, fed = [], []
+        oc, of = enc.clip, cnn._forward
+        enc.clip = lambda a: (outs.append(oc(a)), outs[-1])[1]
+        cnn._forward = lambda X, *a, **k: (fed.append(np.array(X, copy=True)), of(X, *a, **k))[1]
+        raw = None
+        for name, run in (("train", lambda: s.train(1)), ("val", s.val), ("canvas", s.canvas), ("probe", lambda: s.probe(sd=17.5, seed=0))):
+            outs.clear(); fed.clear()
+            run()
+            assert outs and len(outs) == len(fed), name      # the clip ran once per forward in this context
+            assert all(np.array_equal(o, f) for o, f in zip(outs, fed)), name      # and what the engine's forward got IS the clipped input
+        # the clip is not a no-op: a pushed probe batch would otherwise reach the forward 17.5 sd out
+        assert max(float(np.abs(f - f.mean()).max() / max(f.std(), 1e-12)) for f in fed) < 10.0
+    finally:
+        s.close()
+
+
+def test_real_engine_a_step_after_an_evaluation_read_equals_the_same_step_without_the_read_with_dropout_on():
+    a, _ = _real_session(dropout=0.5)
+    b, _ = _real_session(dropout=0.5)
+    try:
+        np.random.seed(11); a.train(1)
+        np.random.seed(11); b.train(1)
+        a.val(); a.fit(); a.canvas(); a.probe()
+        assert a.app.cnn.p_dropout == 0.5 and a.dropout == 0.5      # the reads restored the setting
+        np.random.seed(12); la = a.train(1)
+        np.random.seed(12); lb = b.train(1)
+        assert la == lb and all(np.array_equal(x, y) for x, y in zip(a.app.cnn.weights, b.app.cnn.weights))      # the read leaks nothing into the next gradients, dropout masks included
+    finally:
+        a.close(); b.close()
