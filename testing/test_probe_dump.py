@@ -1,70 +1,57 @@
-"""ML_PROBE_FORWARD (src/probe_dump.py, P42): off by default; with it set a real tabular fit writes the probe of its own validation inputs through the model's own forward pass, and a fit's losses are bit-equal with it on or off."""
+"""P42 (src/probe_dump.py): the forward probe of the validation inputs rides the ledger's extra_metrics (default on, ML_PROBE_FORWARD=0 off), through the engine's own forward pass, and a fit's losses are bit-equal with it on or off."""
 from __future__ import annotations
 
-import json
-import os
 import sys
-import tempfile
 
 import numpy as np
-import pandas as pd
+import pytest
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from config.constants import EngineBackend, ModelType
-from src import probe_dump
-from src.controller import ModelController
-from src.data.in_memory_provider import InMemoryDataProvider
-from src.data.tabular_loader import TabularCSVLoader
+from src import probe_dump as P
 
 
-def _fit(tmp: str) -> list[float]:
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(200, 2))
-    y = ((X[:, 0] + X[:, 1] + rng.normal(0, 0.3, size=200)) > 0).astype(int)
-    csv = os.path.join(tmp, "d.csv")
-    pd.DataFrame({"f1": X[:, 0], "f2": X[:, 1], "target": y}).to_csv(csv, index=False)
-    np.random.seed(5)
-    loader = TabularCSVLoader(csv, ["f1", "f2"], 0.7, 0.15, ModelType.BINARY_CLASSIFICATION, 1)
-    provider = InMemoryDataProvider(loader=loader, batch_size=16, epochs=3, normalize_features=True)
-    ctl = ModelController(data_provider=provider, learning_rate=0.05)
-    ctl.initialize_network_from_dimensions(input_dim=2, output_dim=1, model_type=ModelType.BINARY_CLASSIFICATION, hidden_layers=[8], optimizer_name="adam", backend=EngineBackend.NUMPY)
-    ctl.fit(steps=provider.recomment_steps(), source_mode=None, model_type=ModelType.BINARY_CLASSIFICATION, early_stopping_enabled=False, patience=3, min_delta=1e-3, ledger_settings=None, output_dir=tmp, training_manager=None, model_id="probe-dump")
-    return list(ctl.val_history)
-
-
-def test_nothing_is_written_or_run_when_the_variable_is_unset(tmp_path, monkeypatch):
-    monkeypatch.delenv(probe_dump.ENV, raising=False)
-    probe_dump.maybe_probe(lambda a: (_ for _ in ()).throw(AssertionError("predict must not be called")), np.zeros((3, 2)))
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_a_real_fit_writes_the_probe_of_its_validation_inputs_and_its_losses_are_bit_equal_with_it_on_or_off(tmp_path, monkeypatch):
-    monkeypatch.delenv(probe_dump.ENV, raising=False)
-    with tempfile.TemporaryDirectory() as a:
-        off = _fit(a)
-    f = tmp_path / "p.json"
-    monkeypatch.setenv(probe_dump.ENV, str(f))
-    monkeypatch.setenv("ML_PROBE_SD", "17.5")
-    with tempfile.TemporaryDirectory() as b:
-        on = _fit(b)
-    r = json.loads(f.read_text())
-    assert on == off and len(on) == 3      # bit-equal losses: the probe only reads
-    assert r["sd"] == 17.5 and r["rows"] > 0 and r["non_finite_rows"] == 0 and r["median_movement"] > 0.0 and sorted(p.name for p in tmp_path.iterdir()) == ["p.json"]
-
-
-def test_off_values_do_not_enable_the_probe_and_bad_settings_fail_at_the_start(tmp_path, monkeypatch):
-    import pytest
-    monkeypatch.chdir(tmp_path)
-    for off in ("0", "false", "", "off", "No"):
-        monkeypatch.setenv(probe_dump.ENV, off)
-        probe_dump.maybe_probe(lambda a: (_ for _ in ()).throw(AssertionError("must not run")), np.zeros((3, 2)))
-    assert list(tmp_path.iterdir()) == []
-    monkeypatch.setenv(probe_dump.ENV, str(tmp_path / "p.json"))
-    for k, v in (("ML_PROBE_SD", "abc"), ("ML_PROBE_SD", "-1"), ("ML_PROBE_SEED", "x")):
+def test_off_values_switch_it_off_and_bad_settings_fail_at_the_start(monkeypatch):
+    for off in ("0", "false", "off", "No"):
+        monkeypatch.setenv(P.ENV, off)
+        assert not P.enabled()
+        P.maybe_probe(lambda a: (_ for _ in ()).throw(AssertionError("must not run")), np.zeros((3, 2)))
+        assert P.drain() == {}
+    monkeypatch.setenv(P.ENV, "1")
+    assert P.enabled()
+    for k, v in (("ML_PROBE_SD", "abc"), ("ML_PROBE_SD", "-1"), ("ML_PROBE_SEED", "x"), ("ML_PROBE_SEED", "-3")):
         monkeypatch.setenv(k, v)
         with pytest.raises(ValueError):
-            probe_dump.check_env()
+            P.check_env()
         monkeypatch.delenv(k)
-    probe_dump.maybe_probe(lambda a: a, None)      # no validation inputs: nothing to probe, no error
-    assert not (tmp_path / "p.json").exists()
+    P.maybe_probe(lambda a: a, None)
+    assert P.drain() == {}      # no validation inputs: nothing to probe, no error
+
+
+def test_a_failing_forward_never_reaches_the_training_step(monkeypatch):
+    monkeypatch.setenv(P.ENV, "1")
+    P.maybe_probe(lambda a: (_ for _ in ()).throw(RuntimeError("boom")), np.zeros((3, 2)))
+    assert P.drain() == {}
+
+
+def test_a_real_fit_reports_the_probe_in_its_step_documents_and_its_losses_are_bit_equal_with_it_off(monkeypatch, tmp_path):
+    from src.launcher.payload import SupervisedFitSpec
+    from src.launcher.runner import run_me_fit
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(256, 4))
+    y = (x[:, 0] + 0.5 * x[:, 1] > 0).astype(int)
+    data = tmp_path / "t.csv"
+    data.write_text("a,b,c,d,y\n" + "\n".join(",".join(f"{v:.6f}" for v in r) + f",{k}" for r, k in zip(x, y)) + "\n")
+
+    def fit(sub):
+        w = tmp_path / sub
+        w.mkdir()
+        spec = SupervisedFitSpec(model_type="binary_classification", data_path=str(data), num_classes=1, hidden_layers=(8,), feature_names=("a", "b", "c", "d"), learning_rate=0.01, batch_size=32, epochs=3, patience=None, seed=1, checkpoint_every=40, num_threads=1)
+        snaps = list(run_me_fit(spec, work_dir=w, should_stop=lambda: False, checkpoint_path=None, base_traj=0, python=sys.executable, max_wall_s=300))
+        return [(s["train_loss"], s["loss"]) for s in snaps], [s.get("extra_metrics", {}) for s in snaps]
+    monkeypatch.delenv(P.ENV, raising=False)
+    on_l, on_e = fit("on")
+    monkeypatch.setenv(P.ENV, "0")
+    off_l, off_e = fit("off")
+    got = [e for e in on_e if "probe_median_movement" in e]
+    assert got and all(e["probe_median_movement"] > 0 for e in got)
+    assert on_l == off_l and not any("probe_median_movement" in e for e in off_e)      # bit-equal losses; nothing reported when off

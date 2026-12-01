@@ -108,7 +108,7 @@ class DrawSession:
 
     @contextlib.contextmanager
     def _evaluating(self):
-        """Dropout is off while a loss is READ (val, fit, canvas): a regulariser of the training step, never of a measurement. The no-update rollouts still run the training forward (its caches feed the backward pass), so the probability itself is set to zero for the read and restored on exit, errors included. The input clip is applied in training and evaluation alike (it is in the encoder's one forward)."""
+        """Dropout is off while a loss is READ (val, fit, canvas): a regulariser of the training step, never of a measurement. The no-update rollouts still run the training forward (its caches feed the backward pass), so the probability itself is set to zero for the read and restored on exit, errors included. The input clip is applied in training and evaluation alike: every forward the session makes (rollouts, the probe) goes through ``CnnUpstreamEncoder.clip``."""
         cnn = getattr(self.app, "cnn", None)
         old = getattr(cnn, "p_dropout", None)
         if old is not None:

@@ -498,7 +498,9 @@ class TrainingLedger:
 
         from src import recordings      # the pilots' per-epoch recordings (src/recordings.py): nothing unless the run sets them
 
-        drained = {**grad_stats.drain(), **step_loss_stats.drain(), **clip_stats.drain(), **recordings.drain()}
+        from src import probe_dump      # P42: the forward probe of the validation inputs rides the same channel
+
+        drained = {**grad_stats.drain(), **step_loss_stats.drain(), **clip_stats.drain(), **probe_dump.drain(), **recordings.drain()}
         if drained:
             extra_metrics = {**(extra_metrics or {}), **drained}
         if extra_metrics:

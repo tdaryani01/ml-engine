@@ -269,13 +269,16 @@ def test_real_engine_clip_reaches_the_forward_in_training_evaluation_and_the_pro
         s.close()
 
 
-def test_real_engine_a_step_after_an_evaluation_read_equals_the_same_step_without_the_read():
-    a, _ = _real_session(dropout=0.0)
-    b, _ = _real_session(dropout=0.0)
+def test_real_engine_a_step_after_an_evaluation_read_equals_the_same_step_without_the_read_with_dropout_on():
+    a, _ = _real_session(dropout=0.5)
+    b, _ = _real_session(dropout=0.5)
     try:
-        a.train(1); b.train(1)
+        np.random.seed(11); a.train(1)
+        np.random.seed(11); b.train(1)
         a.val(); a.fit(); a.canvas(); a.probe()
-        la, lb = a.train(1), b.train(1)
-        assert la == lb and all(np.array_equal(x, y) for x, y in zip(a.app.cnn.weights, b.app.cnn.weights))      # the read leaks nothing into the next gradients
+        assert a.app.cnn.p_dropout == 0.5 and a.dropout == 0.5      # the reads restored the setting
+        np.random.seed(12); la = a.train(1)
+        np.random.seed(12); lb = b.train(1)
+        assert la == lb and all(np.array_equal(x, y) for x, y in zip(a.app.cnn.weights, b.app.cnn.weights))      # the read leaks nothing into the next gradients, dropout masks included
     finally:
         a.close(); b.close()

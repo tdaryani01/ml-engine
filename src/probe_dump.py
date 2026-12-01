@@ -1,42 +1,71 @@
-"""P42 (TM design line 391) on the tabular engine: the forward probe of ``probe_forward``, written out on request.
+"""P42 (TM design line 391, 8a): "a probe for the hidden cause" on the engine's own forward pass, riding the ledger's ``extra_metrics`` beside the gradient statistics and the loss zigzag.
 
-With ``ML_PROBE_FORWARD=<path>`` set, at the end of every epoch's validation pass the engine pushes the validation inputs ``ML_PROBE_SD`` (default 17.5, the design's 15 to 20) standard deviations along a random direction (``ML_PROBE_SEED``, default 0) through the model's OWN forward pass (the one the validation loss was just computed with) and writes ``<path>`` (json, the ``probe_forward`` result), overwriting the previous epoch's. It only READS: the model and the inputs are untouched and the probe's generator is its own, so a run's losses are bit-equal with it on or off. Off by default (the variable unset): nothing runs and the code path is one dictionary lookup."""
+At the end of every epoch's validation pass the validation inputs are pushed ``ML_PROBE_SD`` (default 17.5, the design's 15 to 20) standard deviations along one random direction (``ML_PROBE_SEED``, default 0) through the model's OWN forward pass (the one the validation loss was just computed with), and how far the output moved is kept; the ledger's ``step.metrics`` document drains it:
+  probe_moves_vs_spread   the median output movement over the spread of the model's outputs on the unpushed rows (None-safe: absent when the spread is zero)
+  probe_median_movement   the median output movement
+It only READS (the model and the inputs are untouched; the probe has its own generator), so a run's losses are bit-equal with it on or off. ``ML_PROBE_FORWARD=0`` (or false, off, no) switches it off: the plumbing switch a replay uses. A failure inside the probe never reaches the training step."""
 from __future__ import annotations
 
-import json
+import math
 import os
+import threading
 
 ENV = "ML_PROBE_FORWARD"
-_OFF = ("", "0", "false", "no", "off")
+_OFF = ("0", "false", "off", "no", "none")
+KEYS = ("probe_moves_vs_spread", "probe_median_movement")
 
 
-def _path() -> str | None:
-    v = os.environ.get(ENV, "").strip()
-    return None if v.lower() in _OFF else v
+def enabled() -> bool:
+    return os.environ.get(ENV, "1").strip().lower() not in _OFF
 
 
 def check_env() -> None:
-    """Called at the start of a fit: with the probe on, a bad ``ML_PROBE_SD`` / ``ML_PROBE_SEED`` is a clear error now, not in the middle of the fit."""
-    if _path() is None:
+    """Called at the start of a fit: a bad ``ML_PROBE_SD`` / ``ML_PROBE_SEED`` is a clear error now, not in the middle of the fit."""
+    if not enabled():
         return
+    _settings()
+
+
+def _settings() -> tuple[float, int]:
+    """(sd, seed) from the environment, validated: the one parse, used by the start-of-fit check and by every probe."""
     try:
         sd = float(os.environ.get("ML_PROBE_SD", "17.5"))
-        int(os.environ.get("ML_PROBE_SEED", "0"))
+        seed = int(os.environ.get("ML_PROBE_SEED", "0"))
     except ValueError as e:
-        raise ValueError(f"{ENV} is on but ML_PROBE_SD / ML_PROBE_SEED is not a number: {e}") from e
-    if not (sd > 0 and sd < float("inf")):
+        raise ValueError(f"ML_PROBE_SD / ML_PROBE_SEED is not a number: {e}") from e
+    if not (0 < sd < float("inf")):
         raise ValueError(f"ML_PROBE_SD must be a positive number, got {sd!r}")
+    if seed < 0:
+        raise ValueError(f"ML_PROBE_SEED must be >= 0, got {seed}")
+    return sd, seed
+
+
+class _Last:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.v: dict[str, float] = {}
+
+
+_LAST = _Last()
 
 
 def maybe_probe(predict, X) -> None:
-    path = _path()
-    if not path or X is None:
+    """The probe of this epoch's validation inputs (no-op when switched off or without inputs). Never raises into the training step."""
+    if not enabled() or X is None:
         return
-    from src.probe_forward import probe_forward
+    try:
+        from src.probe_forward import probe_forward
 
-    check_env()
-    r = probe_forward(predict, X, sd=float(os.environ.get("ML_PROBE_SD", "17.5")), seed=int(os.environ.get("ML_PROBE_SEED", "0")))
-    tmp = path + ".part"
-    with open(tmp, "w") as f:
-        json.dump(r, f)
-    os.replace(tmp, path)
+        sd, seed = _settings()
+        r = probe_forward(predict, X, sd=sd, seed=seed)
+        v = {"probe_median_movement": r["median_movement"], "probe_moves_vs_spread": r["moves_vs_spread"]}
+        with _LAST._lock:
+            _LAST.v = {k: float(x) for k, x in v.items() if x is not None and math.isfinite(x)}
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def drain() -> dict[str, float]:
+    with _LAST._lock:
+        out, _LAST.v = _LAST.v, {}
+        return out
