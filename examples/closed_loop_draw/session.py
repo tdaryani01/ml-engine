@@ -27,6 +27,9 @@ from src.closed_loop.state import capture_state, restore_state
 
 _PLAIN = (int, float, bool, np.integer, np.floating)
 
+# the model shape a session may be built with (schema_template keys read by assemble.make_mhsa / make_cnn): a shape is fixed for the life of a session, a new shape is a new session
+SHAPE_KEYS = frozenset({"d_model", "num_heads", "num_layers", "ffn_mult", "dense_head", "spatial_pipeline"})
+
 
 @dataclass
 class Fork:
@@ -54,8 +57,19 @@ def _copyable(v: Any) -> bool:
 
 
 class DrawSession:
-    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None) -> None:
-        self.cfg = load_config(cfg) if isinstance(cfg, (str, Path)) else cfg
+    def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None) -> None:
+        self.cfg = copy.deepcopy(load_config(cfg) if isinstance(cfg, (str, Path)) else cfg)      # always a copy: the setters below write into it, and the caller's dict must not change
+        if weight_decay is not None or batch_size is not None or shape:      # the window's setup knobs (design 4c (1), (4), (9), 13, 13a)
+            if weight_decay is not None:
+                self.cfg.setdefault("optimization", {})["weight_decay"] = float(weight_decay)
+            if batch_size is not None:
+                self.cfg.setdefault("closed_loop", {})["batch_size"] = int(batch_size)
+            if shape:
+                st = self.cfg.setdefault("schema_template", {})
+                bad = sorted(set(shape) - SHAPE_KEYS)
+                if bad:
+                    raise ValueError(f"unknown shape key(s) {bad}: the model shape is {sorted(SHAPE_KEYS)}")
+                st.update(shape)
         if train_command == val_command and train_target is None:
             raise ValueError("the validation shape must differ from the training shape (only a drawing of one's own is validated on itself: what you want matched is the drawing)")
         sketch = resolve_command("sketch")[0]
@@ -143,6 +157,10 @@ class DrawSession:
         return Fork(capture_state(self.app.actor), extra)
 
     def restore(self, f: Fork) -> None:
+        for k, v in f.state.items():      # a fork is of one model shape: a session built with another shape cannot take it
+            cur = self.app.actor and capture_state(self.app.actor).get(k)
+            if cur is not None and getattr(cur, "shape", None) != getattr(v, "shape", None):
+                raise ValueError(f"restore: {k} has shape {getattr(v, 'shape', None)} in the fork and {getattr(cur, 'shape', None)} in this session (a different model shape)")
         restore_state(self.app.actor, f.state)
         for name, o in self._parts().items():
             if o is None:
@@ -161,6 +179,33 @@ class DrawSession:
                             dst[...] = src
                 else:
                     setattr(o, k, copy.deepcopy(v))
+
+    @property
+    def weight_decay(self) -> float:
+        return float((self.cfg.get("optimization") or {}).get("weight_decay") or 0.0)
+
+    def set_weight_decay(self, wd: float) -> None:
+        """Change the L2 penalty (the engine's ``lam_l2``) of the MHSA and the CNN for the next update; both read it at every update (``mhsa_network._apply_grads``, ``cnn_network``). Weights and moments are untouched."""
+        wd = float(wd)
+        if not wd >= 0.0:
+            raise ValueError(f"weight decay must be a number >= 0, got {wd!r}")
+        self.cfg.setdefault("optimization", {})["weight_decay"] = wd
+        for part in (self.app.mhsa, self.app.cnn):
+            part.lam_l2 = wd
+
+    @property
+    def batch_size(self) -> int:
+        return int(self.app.batch_size)
+
+    def set_batch_size(self, b: int) -> None:
+        """Change the batch (trajectories per update) for the next train and val call: the targets are rebuilt at the new batch; weights and moments are untouched."""
+        b = int(b)
+        if b < 1:
+            raise ValueError(f"batch size must be >= 1, got {b}")
+        self.cfg.setdefault("closed_loop", {})["batch_size"] = b
+        self._ids = {c: np.full(b, c, dtype=np.int64) for c in self._ids}
+        for c in self._target:
+            self._target[c] = np.repeat(self._target[c][:1], b, axis=0)
 
     def set_lr(self, lr: float) -> None:
         self.lr = float(lr)
