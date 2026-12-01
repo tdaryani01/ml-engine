@@ -403,6 +403,7 @@ class TrainingSession:
             ModelType.MULTI_CLASS,
             ModelType.CNN,
         )
+        _probe_dump.check_env()      # ML_PROBE_FORWARD (P42): a bad setting fails here, at the start
         self._fit_X_val, self._fit_y_val = self.data_provider.get_validation_set()
         if self._fit_is_classification:
             y_val_target = self._fit_y_val

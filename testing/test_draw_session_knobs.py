@@ -247,3 +247,35 @@ def test_real_engine_probe_reads_the_cnns_own_forward_and_changes_nothing():
         assert all(np.array_equal(a, b) for a, b in zip(before, s.app.cnn.weights)) and s.val() == v0 and s.app.cnn.p_dropout == 0.5
     finally:
         s.close()
+
+
+def test_real_engine_clip_reaches_the_forward_in_training_evaluation_and_the_probe_alike():
+    s, _ = _real_session(input_clip_sd=0.5)
+    try:
+        enc, cnn = s.app.encoder, s.app.cnn
+        outs, fed = [], []
+        oc, of = enc.clip, cnn._forward
+        enc.clip = lambda a: (outs.append(oc(a)), outs[-1])[1]
+        cnn._forward = lambda X, *a, **k: (fed.append(np.array(X, copy=True)), of(X, *a, **k))[1]
+        raw = None
+        for name, run in (("train", lambda: s.train(1)), ("val", s.val), ("canvas", s.canvas), ("probe", lambda: s.probe(sd=17.5, seed=0))):
+            outs.clear(); fed.clear()
+            run()
+            assert outs and len(outs) == len(fed), name      # the clip ran once per forward in this context
+            assert all(np.array_equal(o, f) for o, f in zip(outs, fed)), name      # and what the engine's forward got IS the clipped input
+        # the clip is not a no-op: a pushed probe batch would otherwise reach the forward 17.5 sd out
+        assert max(float(np.abs(f - f.mean()).max() / max(f.std(), 1e-12)) for f in fed) < 10.0
+    finally:
+        s.close()
+
+
+def test_real_engine_a_step_after_an_evaluation_read_equals_the_same_step_without_the_read():
+    a, _ = _real_session(dropout=0.0)
+    b, _ = _real_session(dropout=0.0)
+    try:
+        a.train(1); b.train(1)
+        a.val(); a.fit(); a.canvas(); a.probe()
+        la, lb = a.train(1), b.train(1)
+        assert la == lb and all(np.array_equal(x, y) for x, y in zip(a.app.cnn.weights, b.app.cnn.weights))      # the read leaks nothing into the next gradients
+    finally:
+        a.close(); b.close()

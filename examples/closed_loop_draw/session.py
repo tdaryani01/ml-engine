@@ -13,7 +13,6 @@ Tests: test_session.py. The guards run on stand-in parts (no kernels, no assets)
 from __future__ import annotations
 
 import contextlib
-
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -159,10 +158,11 @@ class DrawSession:
         """P42 (TM design 8a): ``src.probe_forward`` on this session's own CNN forward pass (``app.cnn.predict``, the engine's, never a hand-made one), over the observations of an inference rollout on the held-out shape. Read-only: weights, optimiser and the session's state are untouched."""
         from src.probe_forward import probe_forward
 
+        enc = self.app.encoder
         with self._evaluating():
             frames = self.app.trainer.rollout_eval(goal=self._goal(self.val_command)).extras["frames"]
-        X = np.concatenate([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
-        return probe_forward(self.app.cnn.predict, X, sd=sd, seed=seed)
+            X = np.concatenate([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
+            return probe_forward(lambda a: self.app.cnn.predict(enc.clip(a)), X, sd=sd, seed=seed)      # the same clip as in training, then the engine's own predict
 
     def target(self) -> np.ndarray:
         return self._target[self.train_command][:1]

@@ -51,3 +51,20 @@ def test_a_real_fit_writes_the_probe_of_its_validation_inputs_and_its_losses_are
     r = json.loads(f.read_text())
     assert on == off and len(on) == 3      # bit-equal losses: the probe only reads
     assert r["sd"] == 17.5 and r["rows"] > 0 and r["non_finite_rows"] == 0 and r["median_movement"] > 0.0 and sorted(p.name for p in tmp_path.iterdir()) == ["p.json"]
+
+
+def test_off_values_do_not_enable_the_probe_and_bad_settings_fail_at_the_start(tmp_path, monkeypatch):
+    import pytest
+    monkeypatch.chdir(tmp_path)
+    for off in ("0", "false", "", "off", "No"):
+        monkeypatch.setenv(probe_dump.ENV, off)
+        probe_dump.maybe_probe(lambda a: (_ for _ in ()).throw(AssertionError("must not run")), np.zeros((3, 2)))
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setenv(probe_dump.ENV, str(tmp_path / "p.json"))
+    for k, v in (("ML_PROBE_SD", "abc"), ("ML_PROBE_SD", "-1"), ("ML_PROBE_SEED", "x")):
+        monkeypatch.setenv(k, v)
+        with pytest.raises(ValueError):
+            probe_dump.check_env()
+        monkeypatch.delenv(k)
+    probe_dump.maybe_probe(lambda a: a, None)      # no validation inputs: nothing to probe, no error
+    assert not (tmp_path / "p.json").exists()

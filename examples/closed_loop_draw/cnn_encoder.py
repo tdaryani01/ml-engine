@@ -28,12 +28,17 @@ class CnnUpstreamEncoder:
             raise RuntimeError("encode once before reading out_dim")
         return int(self._out_dim)
 
-    def encode(self, obs: np.ndarray) -> np.ndarray:
+    def clip(self, obs: np.ndarray) -> np.ndarray:
+        """The input clip (DrawSession.set_input_clip), the one place it is applied: ``encode`` (training and every evaluation rollout) and the probe's forward both go through it."""
         obs = np.ascontiguousarray(obs, dtype=np.float32)
         if self.clip_sd is not None:
             m, sd = float(obs.mean()), float(obs.std())
             if sd > 0.0:
                 obs = np.ascontiguousarray(np.clip(obs, m - self.clip_sd * sd, m + self.clip_sd * sd), dtype=np.float32)
+        return obs
+
+    def encode(self, obs: np.ndarray) -> np.ndarray:
+        obs = self.clip(obs)
         cache = new_forward_cache(len(self.cnn.layers), len(self.cnn._dense_w_indices))
         out = self.cnn._forward(obs, training=True, cache=cache)
         self._caches.append(cache)
