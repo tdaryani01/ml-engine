@@ -58,9 +58,8 @@ def _copyable(v: Any) -> bool:
 
 class DrawSession:
     def __init__(self, cfg: dict[str, Any] | str | Path, *, seed: int, train_command: int, val_command: int, lr: float | None = None, train_target: np.ndarray | None = None, weight_decay: float | None = None, batch_size: int | None = None, shape: dict[str, Any] | None = None) -> None:
-        self.cfg = load_config(cfg) if isinstance(cfg, (str, Path)) else cfg
-        if weight_decay is not None or batch_size is not None or shape:      # the window's setup knobs (design 4c (1), (4), (9), 13, 13a), on a copy: the caller's config is not changed
-            self.cfg = copy.deepcopy(self.cfg)
+        self.cfg = copy.deepcopy(load_config(cfg) if isinstance(cfg, (str, Path)) else cfg)      # always a copy: the setters below write into it, and the caller's dict must not change
+        if weight_decay is not None or batch_size is not None or shape:      # the window's setup knobs (design 4c (1), (4), (9), 13, 13a)
             if weight_decay is not None:
                 self.cfg.setdefault("optimization", {})["weight_decay"] = float(weight_decay)
             if batch_size is not None:
@@ -158,6 +157,10 @@ class DrawSession:
         return Fork(capture_state(self.app.actor), extra)
 
     def restore(self, f: Fork) -> None:
+        for k, v in f.state.items():      # a fork is of one model shape: a session built with another shape cannot take it
+            cur = self.app.actor and capture_state(self.app.actor).get(k)
+            if cur is not None and getattr(cur, "shape", None) != getattr(v, "shape", None):
+                raise ValueError(f"restore: {k} has shape {getattr(v, 'shape', None)} in the fork and {getattr(cur, 'shape', None)} in this session (a different model shape)")
         restore_state(self.app.actor, f.state)
         for name, o in self._parts().items():
             if o is None:

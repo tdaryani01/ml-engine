@@ -44,7 +44,7 @@ def test_knobs_go_into_a_copy_of_the_config_and_the_callers_config_is_unchanged(
 
 def test_no_knob_is_the_session_it_always_was(monkeypatch):
     s, seen = _build(monkeypatch)
-    assert s.cfg is CFG and s.weight_decay == 0.0 and s.batch_size == 2
+    assert s.cfg == CFG and s.cfg is not CFG and s.weight_decay == 0.0 and s.batch_size == 2
 
 
 def test_an_unknown_shape_key_is_refused(monkeypatch):
@@ -75,16 +75,17 @@ def test_assemble_reads_the_weight_decay_key():
 
 
 def test_real_engine_weight_decay_changes_the_trajectory():
-    pytest.importorskip("examples.closed_loop_draw.assemble")
     cfg = A.load_config("examples/closed_loop_draw/config_draw_smoke.yaml")
     try:
         a = S.DrawSession(cfg, seed=3, train_command=sorted(S.STOCK_COMMAND_IDS)[0], val_command=sorted(S.STOCK_COMMAND_IDS)[1])
         b = S.DrawSession(cfg, seed=3, train_command=sorted(S.STOCK_COMMAND_IDS)[0], val_command=sorted(S.STOCK_COMMAND_IDS)[1], weight_decay=5.0)
-    except Exception as e:      # no native kernels / assets here
-        pytest.skip(f"engine not built: {type(e).__name__}")
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
     try:
         la, lb = a.train(2), b.train(2)
-        assert a.app.mhsa.lam_l2 == 0.0 and b.app.mhsa.lam_l2 == 5.0 and la != lb
+        assert a.app.mhsa.lam_l2 == 0.0 and b.app.mhsa.lam_l2 == 5.0 and not np.allclose(la, lb, rtol=1e-6, atol=0.0)
     finally:
         a.close()
         b.close()
@@ -96,10 +97,12 @@ def test_real_engine_shape_batch_and_mid_run_weight_decay():
     try:
         base = S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1])
         s = S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1], shape={"d_model": 16}, batch_size=1)
-    except Exception as e:
-        pytest.skip(f"engine not built: {type(e).__name__}")
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
     try:
-        assert (base.app.mhsa.d_model, s.app.mhsa.d_model) == (32, 16)
+        assert s.app.mhsa.d_model == 16 and base.app.mhsa.d_model == int(cfg.get("mhsa", {}).get("d_model", 32)) != 16
         assert s.batch_size == 1 and base.batch_size == int(cfg["closed_loop"]["batch_size"])
         l1 = s.train(1)
         s.set_weight_decay(0.5)
@@ -109,3 +112,23 @@ def test_real_engine_shape_batch_and_mid_run_weight_decay():
     finally:
         base.close()
         s.close()
+
+
+def test_setters_never_write_into_the_callers_config(monkeypatch):
+    before = copy.deepcopy(CFG)
+    s, _ = _build(monkeypatch)
+    s.set_weight_decay(0.3)
+    s.set_batch_size(7)
+    assert CFG == before and s.cfg is not CFG
+
+
+def test_restore_refuses_a_fork_of_another_model_shape(monkeypatch):
+    a, _ = _build(monkeypatch)
+    monkeypatch.setattr(S, "capture_state", lambda actor: dict(actor))
+    monkeypatch.setattr(S, "restore_state", lambda actor, st: None)
+    a.app.actor = {"w": np.zeros((4, 4))}
+    a._parts = lambda: {}
+    f = S.Fork(state={"w": np.zeros((8, 8))}, extra={})
+    with pytest.raises(ValueError, match="different model shape"):
+        a.restore(f)
+    a.restore(S.Fork(state={"w": np.zeros((4, 4))}, extra={}))
