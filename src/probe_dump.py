@@ -58,7 +58,10 @@ def maybe_probe(predict, X) -> None:
     try:
         from src.probe_forward import probe_forward
 
-        sd, seed = _PARSED if _PARSED is not None else _settings()      # a probe outside a fit start parses once itself
+        global _PARSED
+        if _PARSED is None:      # no fit start ran (``check_env`` not called): parse once here and keep it, so every path parses once
+            _PARSED = _settings()
+        sd, seed = _PARSED
         r = probe_forward(predict, X, sd=sd, seed=seed)
         v = {"probe_median_movement": r["median_movement"], "probe_moves_vs_spread": r["moves_vs_spread"]}
         with _LAST._lock:

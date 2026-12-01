@@ -72,22 +72,70 @@ def test_the_settings_are_parsed_once_at_fit_start_and_reused_by_every_probe(mon
     assert P._PARSED is None
 
 
-def test_the_probe_reads_the_same_predict_and_the_same_validation_inputs_as_the_validation_loss():
-    """The dump's forward is the loss's own: in ``TrainingSession`` the probe call gets ``_predict_with_thread_policy`` and the very ``X_val`` the validation predictions were made from (the tabular input clip is applied at ingestion, so these inputs are the clipped ones)."""
-    import ast
-    import inspect
+def _inprocess_fit(tmp, clip_sd, monkeypatch):
+    """A real small fit in this process on data with extreme values. Returns (the arrays the MODEL's forward received while the validation loss was read, the arrays it received during the probe)."""
+    import os
 
-    from src import training_session as TS
+    import pandas as pd
 
-    tree = ast.parse(inspect.getsource(TS))
-    hits = []
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef):
-            calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
-            probe = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "maybe_probe"]
-            loss = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "_predict_with_thread_policy"]
-            if probe and loss:
-                hits.append((probe[0], loss[0]))
-    assert len(hits) == 1
-    probe, loss = hits[0]
-    assert ast.unparse(probe.args[0]) == "self._predict_with_thread_policy" and ast.unparse(probe.args[1]) == ast.unparse(loss.args[0]) == "X_val"
+    from config.constants import EngineBackend, ModelType
+    from config.schema import LedgerSettings
+    from src.controller import ModelController
+    from src.data.in_memory_provider import InMemoryDataProvider
+    from src.data.tabular_loader import TabularCSVLoader
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    X[::25, 0] = 1000.0      # far outside any clip
+    y = ((X[:, 1] + X[:, 2]) > 0).astype(int)
+    csv = os.path.join(tmp, "d.csv")
+    pd.DataFrame({"a": X[:, 0], "b": X[:, 1], "c": X[:, 2], "target": y}).to_csv(csv, index=False)
+    loader = TabularCSVLoader(csv, ["a", "b", "c"], 0.7, 0.15, ModelType.BINARY_CLASSIFICATION, 1)
+    provider = InMemoryDataProvider(loader=loader, batch_size=16, epochs=1, normalize_features=True, clip_sd=clip_sd)
+    ctl = ModelController(data_provider=provider, learning_rate=0.01)
+    ctl.initialize_network_from_dimensions(input_dim=3, output_dim=1, model_type=ModelType.BINARY_CLASSIFICATION, hidden_layers=[4], optimizer_name="adam", backend=EngineBackend.NUMPY)
+    where, loss_in, probe_in = ["loss"], [], []
+    real_predict = ctl.model.predict
+    ctl.model.predict = lambda A, *a, **k: ((loss_in if where[-1] == "loss" else probe_in).append(np.array(A, copy=True)), real_predict(A, *a, **k))[1]
+    real_probe = P.maybe_probe
+
+    def tagged(predict, Xv):
+        where.append("probe")
+        try:
+            return real_probe(predict, Xv)
+        finally:
+            where.append("loss")
+
+    monkeypatch.setattr(P, "maybe_probe", tagged)
+    ctl.fit(steps=provider.recomment_steps(), source_mode=None, model_type=ModelType.BINARY_CLASSIFICATION, early_stopping_enabled=False, patience=3, min_delta=1e-3,
+            ledger_settings=LedgerSettings(enabled=True, path="ledger", checkpoint_every_steps=5, restore_checkpoint_path=None, run_config={"optimization": {"seed": 1}}),
+            output_dir=tmp, training_manager=None, model_id="a1b")
+    return loss_in, probe_in
+
+
+def test_the_probe_forward_receives_the_clipped_inputs_the_loss_forward_received(monkeypatch, tmp_path):
+    """Behavioural: a real fit, the input clip on, data with values far outside it. Every array the model's forward gets, for the validation loss AND for the probe (including its pushed copies), is within the clip bound, and the probe's unpushed pass equals what the validation loss received. With the clip off the probe's forward gets values outside that bound."""
+    monkeypatch.delenv(P.ENV, raising=False)
+    (tmp_path / "on").mkdir(), (tmp_path / "off").mkdir()
+    loss_on, probe_on = _inprocess_fit(str(tmp_path / "on"), 1.0, monkeypatch)
+    assert loss_on and probe_on
+    assert all(float(np.abs(a).max()) <= 1.0 + 1e-9 for a in (*loss_on, *probe_on))      # clipped on both
+    base = np.concatenate(probe_on[: max(1, len(probe_on) // 2)])      # the probe reads the unpushed inputs first, then the pushed ones
+    assert any(np.array_equal(base[: len(v)], v) for v in loss_on)      # its unpushed pass starts with the very rows the validation loss was predicted from
+    loss_off, probe_off = _inprocess_fit(str(tmp_path / "off"), None, monkeypatch)
+    assert max(float(np.abs(a).max()) for a in probe_off) > 1.0      # without the clip the probe's forward gets values outside the bound: the bound above is the clip's doing
+
+
+def test_the_fallback_parse_happens_once_not_on_every_probe(monkeypatch):
+    """No fit start (``check_env`` never called): the first probe parses and stores, the later ones reuse."""
+    import src.probe_forward as PF
+
+    monkeypatch.setattr(P, "_PARSED", None)
+    parses = []
+    real = P._settings
+    monkeypatch.setattr(P, "_settings", lambda: (parses.append(1), real())[1])
+    monkeypatch.setattr(PF, "probe_forward", lambda predict, X, sd, seed: {"median_movement": 1.0, "moves_vs_spread": 1.0})
+    monkeypatch.delenv(P.ENV, raising=False)
+    for _ in range(3):
+        P.maybe_probe(lambda a: a, np.zeros((3, 2)))
+    assert len(parses) == 1
