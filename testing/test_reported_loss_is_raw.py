@@ -73,7 +73,7 @@ def test_validation_loss_reported_by_a_fit_epoch_is_the_raw_cost():
             seen["val"] = val_loss
 
     s = object.__new__(TrainingSession)
-    s.__dict__.update(dict(_fit_done=False, _fit_ready=True, _fit_kwargs={"steps": 1, "early_stopping_enabled": False, "max_epochs": 1}, _fit_epoch=0, scheduler=None, initial_lr=0.01,
+    s.__dict__.update(dict(_fit_done=False, _fit_ready=True, _fit_kwargs={"steps": 1, "early_stopping_enabled": False, "max_epochs": 1}, _fit_epoch=0, _fit_epoch_start=0, scheduler=None, initial_lr=0.01,
                            train_history=[], val_history=[], _fit_epochs_done=0, _fit_X_val=X, _fit_y_val=y, _fit_is_classification=True, _fit_es_state={}, model=model, engine=Engine()))
     s._run_epoch_training_pass = lambda *a, **k: (1.0, None)
     s._predict_with_thread_policy = lambda x: model.predict(x)
