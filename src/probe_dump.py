@@ -19,15 +19,17 @@ def enabled() -> bool:
     return os.environ.get(ENV, "1").strip().lower() not in _OFF
 
 
+_PARSED: tuple[float, int] | None = None      # the settings of the fit in progress, parsed and validated once at its start
+
+
 def check_env() -> None:
-    """Called at the start of a fit: a bad ``ML_PROBE_SD`` / ``ML_PROBE_SEED`` is a clear error now, not in the middle of the fit."""
-    if not enabled():
-        return
-    _settings()
+    """Called at the start of a fit: parses and validates ``ML_PROBE_SD`` / ``ML_PROBE_SEED`` ONCE (a bad value is a clear error now, not in the middle of the fit) and keeps the parsed values; every probe of the fit reuses them."""
+    global _PARSED
+    _PARSED = _settings() if enabled() else None
 
 
 def _settings() -> tuple[float, int]:
-    """(sd, seed) from the environment, validated: the one parse, used by the start-of-fit check and by every probe."""
+    """(sd, seed) from the environment, parsed and validated (called once per fit, by ``check_env``)."""
     try:
         sd = float(os.environ.get("ML_PROBE_SD", "17.5"))
         seed = int(os.environ.get("ML_PROBE_SEED", "0"))
@@ -56,7 +58,7 @@ def maybe_probe(predict, X) -> None:
     try:
         from src.probe_forward import probe_forward
 
-        sd, seed = _settings()
+        sd, seed = _PARSED if _PARSED is not None else _settings()      # a probe outside a fit start parses once itself
         r = probe_forward(predict, X, sd=sd, seed=seed)
         v = {"probe_median_movement": r["median_movement"], "probe_moves_vs_spread": r["moves_vs_spread"]}
         with _LAST._lock:

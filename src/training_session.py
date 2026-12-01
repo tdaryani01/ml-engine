@@ -489,7 +489,7 @@ class TrainingSession:
         current_val_raw_cost = self.model.calculate_raw_cost(val_preds, y_val_target)
         current_val_loss = current_val_raw_cost
         _val_dump.maybe_dump(val_preds, y_val_target, current_val_raw_cost)      # ML_DUMP_VAL_PREDS: off unless set; reads only
-        _probe_dump.maybe_probe(self._predict_with_thread_policy, X_val)      # ML_PROBE_FORWARD (P42): off unless set; reads only
+        _probe_dump.maybe_probe(self._predict_with_thread_policy, X_val)      # ML_PROBE_FORWARD (P42): on unless =0; reads only; the same predict and the same X_val the loss above was read from (the tabular input clip is applied at ingestion, so X_val is already clipped)
         self.val_history.append(current_val_loss)
         if getattr(self.model, "recordings", False):
             self._record_epoch()

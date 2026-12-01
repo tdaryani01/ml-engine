@@ -55,3 +55,39 @@ def test_a_real_fit_reports_the_probe_in_its_step_documents_and_its_losses_are_b
     got = [e for e in on_e if "probe_median_movement" in e]
     assert got and all(e["probe_median_movement"] > 0 for e in got)
     assert on_l == off_l and not any("probe_median_movement" in e for e in off_e)      # bit-equal losses; nothing reported when off
+
+
+def test_the_settings_are_parsed_once_at_fit_start_and_reused_by_every_probe(monkeypatch):
+    monkeypatch.setenv("ML_PROBE_SD", "12")
+    P.check_env()
+    seen = []
+    import src.probe_forward as PF
+    monkeypatch.setattr(PF, "probe_forward", lambda predict, X, sd, seed: seen.append((sd, seed)) or {"median_movement": 1.0, "moves_vs_spread": 1.0})
+    monkeypatch.setenv("ML_PROBE_SD", "bad")      # changed after the start: the fit keeps what it parsed
+    P.maybe_probe(lambda a: a, np.zeros((3, 2)))
+    P.maybe_probe(lambda a: a, np.zeros((3, 2)))
+    assert seen == [(12.0, 0), (12.0, 0)]
+    monkeypatch.setenv("ML_PROBE_FORWARD", "0")
+    P.check_env()      # off: nothing kept
+    assert P._PARSED is None
+
+
+def test_the_probe_reads_the_same_predict_and_the_same_validation_inputs_as_the_validation_loss():
+    """The dump's forward is the loss's own: in ``TrainingSession`` the probe call gets ``_predict_with_thread_policy`` and the very ``X_val`` the validation predictions were made from (the tabular input clip is applied at ingestion, so these inputs are the clipped ones)."""
+    import ast
+    import inspect
+
+    from src import training_session as TS
+
+    tree = ast.parse(inspect.getsource(TS))
+    hits = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef):
+            calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+            probe = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "maybe_probe"]
+            loss = [c for c in calls if isinstance(c.func, ast.Attribute) and c.func.attr == "_predict_with_thread_policy"]
+            if probe and loss:
+                hits.append((probe[0], loss[0]))
+    assert len(hits) == 1
+    probe, loss = hits[0]
+    assert ast.unparse(probe.args[0]) == "self._predict_with_thread_policy" and ast.unparse(probe.args[1]) == ast.unparse(loss.args[0]) == "X_val"
