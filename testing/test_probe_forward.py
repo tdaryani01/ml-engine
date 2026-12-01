@@ -47,17 +47,6 @@ def test_bad_inputs_are_refused_and_a_non_finite_output_is_counted_not_hidden():
     assert r["non_finite_rows"] == 1
 
 
-def test_the_engines_own_forward_pass_is_what_the_probe_calls():
-    pytest.importorskip("src.mhsa_network")
-    from src.model_factory import ModelFactory  # noqa: F401  (the real model's predict is the callable; here a stand-in with the same signature)
-    seen = []
-    def predict(a):
-        seen.append(a.dtype)
-        return np.asarray(a, dtype=np.float32).reshape(a.shape[0], -1)[:, :2]
-    probe_forward(predict, np.random.default_rng(4).normal(size=(6, 3, 4)))
-    assert seen and all(d == np.float32 for d in seen)      # the engine takes float32 rows of the validation shape
-
-
 def test_real_engine_cnn_forward_is_the_callable_and_the_probe_reads_a_finite_movement():
     from examples.closed_loop_draw import assemble as A
     from examples.closed_loop_draw import session as S

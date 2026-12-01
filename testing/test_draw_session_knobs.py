@@ -184,3 +184,66 @@ def test_real_engine_dropout_and_clip_are_reachable_on_a_built_session():
         s.train(1)
     finally:
         s.close()
+
+
+def _real_session(**kw):
+    cfg = A.load_config("examples/closed_loop_draw/config_draw_smoke.yaml")
+    cfg["cnn_encoder"]["dense_head"] = [16]      # a hidden dense layer: dropout only reaches hidden dense layers (the smoke config has none)
+    ids = sorted(S.STOCK_COMMAND_IDS)
+    try:
+        return S.DrawSession(cfg, seed=3, train_command=ids[0], val_command=ids[1], **kw), cfg
+    except FileNotFoundError as e:
+        if "conv_kernels" not in str(e):
+            raise
+        pytest.skip(f"engine not built: {e}")
+
+
+def test_real_engine_dropout_acts_in_the_training_step_and_is_off_while_a_loss_is_read():
+    s0, _ = _real_session()
+    s1, _ = _real_session(dropout=0.9)
+    try:
+        l0, l1 = s0.train(1), s1.train(1)
+        assert l0 != l1      # the same seed and data: only dropout differs, and the training step feels it
+        v = [s1.val() for _ in range(3)]
+        f = [s1.fit() for _ in range(2)]
+        assert len(set(v)) == 1 and len(set(f)) == 1      # a measurement is not a dropout draw: identical reads
+        assert s1.app.cnn.p_dropout == 0.9 and s1.dropout == 0.9      # restored after the read
+        c = s1.canvas()
+        assert s1.app.cnn.p_dropout == 0.9 and np.array_equal(c, s1.canvas())
+    finally:
+        s0.close(); s1.close()
+
+
+def test_real_engine_clip_applies_in_the_training_step_and_to_the_read_alike():
+    s0, _ = _real_session()
+    s1, _ = _real_session(input_clip_sd=0.01)
+    try:
+        assert s0.val() != s1.val()      # an almost-flat clipped observation is a different forward than the unclipped one, in the read too
+        assert s0.train(1) != s1.train(1)
+    finally:
+        s0.close(); s1.close()
+
+
+def test_real_engine_the_callers_config_dict_is_never_mutated_by_the_setters():
+    import copy
+    s, cfg = _real_session()
+    try:
+        before = copy.deepcopy(cfg)
+        s.set_dropout(0.3)
+        s.set_input_clip(4.0)
+        assert cfg == before and s.cfg["regularization"]["dropout"] == 0.3 and s.cfg["ingestion"]["input_clip_sd"] == 4.0
+    finally:
+        s.close()
+
+
+def test_real_engine_probe_reads_the_cnns_own_forward_and_changes_nothing():
+    s, _ = _real_session(dropout=0.5)
+    try:
+        s.train(1)
+        before = [w.copy() for w in s.app.cnn.weights]
+        v0 = s.val()
+        r = s.probe(sd=17.5, seed=1)
+        assert r["rows"] >= 1 and r["non_finite_rows"] == 0 and r["median_movement"] > 0.0 and r == s.probe(sd=17.5, seed=1)      # deterministic in the seed
+        assert all(np.array_equal(a, b) for a, b in zip(before, s.app.cnn.weights)) and s.val() == v0 and s.app.cnn.p_dropout == 0.5
+    finally:
+        s.close()

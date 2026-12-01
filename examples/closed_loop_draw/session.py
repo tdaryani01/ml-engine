@@ -12,6 +12,8 @@ Tests: test_session.py. The guards run on stand-in parts (no kernels, no assets)
 """
 from __future__ import annotations
 
+import contextlib
+
 import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,18 +107,33 @@ class DrawSession:
                 self.tick("train")
         return out
 
+    @contextlib.contextmanager
+    def _evaluating(self):
+        """Dropout is off while a loss is READ (val, fit, canvas): a regulariser of the training step, never of a measurement. The no-update rollouts still run the training forward (its caches feed the backward pass), so the probability itself is set to zero for the read and restored on exit, errors included. The input clip is applied in training and evaluation alike (it is in the encoder's one forward)."""
+        cnn = getattr(self.app, "cnn", None)
+        old = getattr(cnn, "p_dropout", None)
+        if old is not None:
+            cnn.p_dropout = 0.0
+        try:
+            yield
+        finally:
+            if old is not None:
+                cnn.p_dropout = old
+
     def val(self, k: int = 1) -> float:
         """Mean terminal loss of k no-update rollouts on the held-out shape (identical rollouts: the draw has no sampling noise)."""
         vals = []
-        for _ in range(max(1, int(k))):
-            vals.append(terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.val_command), lr=self.lr, apply_updates=False)))
-            if self.tick is not None:
-                self.tick("val")
+        with self._evaluating():
+            for _ in range(max(1, int(k))):
+                vals.append(terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.val_command), lr=self.lr, apply_updates=False)))
+                if self.tick is not None:
+                    self.tick("val")
         return float(np.mean(vals))
 
     def fit(self) -> float:
         """Terminal loss of one no-update rollout on the TRAINING shape's own target: the fit to the trained drawing, NOT held out (the draw is deterministic, one fixed target, no sampling). The draw test is judged on this; ``val`` (the ring-next shape) stays as a recorded column."""
-        v = terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.train_command), lr=self.lr, apply_updates=False))
+        with self._evaluating():
+            v = terminal_loss(self.app.trainer.rollout_train(goal=self._goal(self.train_command), lr=self.lr, apply_updates=False))
         if self.tick is not None:
             self.tick("val")
         return float(v)
@@ -134,8 +151,18 @@ class DrawSession:
 
     def canvas(self) -> np.ndarray:
         """What the model draws now for the training shape: the last frame of an inference rollout, (1, C, H, W). Does not touch the weights or the optimiser. The goal carries the training target, as the scored rollouts' goal does (``fit``): with ``closed_loop.target_conditioning`` the model sees the target image, and a goal without it would make this the picture of a different drawing than the one ``fit`` scores (without target conditioning the target is not read and the canvas is what it was)."""
-        frames = self.app.trainer.rollout_eval(goal=DrawGoal(command_ids=self._ids[self.train_command][:1], target=self._target[self.train_command][:1])).extras["frames"]
+        with self._evaluating():
+            frames = self.app.trainer.rollout_eval(goal=DrawGoal(command_ids=self._ids[self.train_command][:1], target=self._target[self.train_command][:1])).extras["frames"]
         return frames[-1]
+
+    def probe(self, sd: float = 17.5, seed: int = 0) -> dict[str, Any]:
+        """P42 (TM design 8a): ``src.probe_forward`` on this session's own CNN forward pass (``app.cnn.predict``, the engine's, never a hand-made one), over the observations of an inference rollout on the held-out shape. Read-only: weights, optimiser and the session's state are untouched."""
+        from src.probe_forward import probe_forward
+
+        with self._evaluating():
+            frames = self.app.trainer.rollout_eval(goal=self._goal(self.val_command)).extras["frames"]
+        X = np.concatenate([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
+        return probe_forward(self.app.cnn.predict, X, sd=sd, seed=seed)
 
     def target(self) -> np.ndarray:
         return self._target[self.train_command][:1]
