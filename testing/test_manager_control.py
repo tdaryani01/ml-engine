@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import pickle
 import sys
 import tempfile
 import threading
@@ -18,7 +17,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from config.constants import IngestionMode, ModelType
 from src.ledger import LedgerConfig, TrainingLedger, capture_model_checkpoint
 from src.ledger_store import FileLedgerStore
-from src.manager_heartbeat import ManagerCommand
+from src.manager_heartbeat import ManagerCommand, encode_checkpoint_blob
 from src.models import MultiClassNetwork
 from src.optimizers import AdamOptimizer
 from src.training_engine import TrainingEngine
@@ -236,7 +235,7 @@ def test_restore_applies_weights_and_version_while_idle():
     assert not np.allclose(model.weights[0], w0[0])
 
     blob_key = "ckpts/test/v0.bin"
-    hb.blobs[blob_key] = pickle.dumps(beginning)
+    hb.blobs[blob_key] = encode_checkpoint_blob(beginning)
 
     with tempfile.TemporaryDirectory() as tmp:
         ledger = TrainingLedger(
@@ -349,7 +348,7 @@ def test_restore_after_training_recovers_checkpoint_weights():
         assert not np.allclose(model.weights[0], mid_w[0])
 
         blob_key = f"ckpts/test/v{mid_ver}.bin"
-        hb.blobs[blob_key] = pickle.dumps(mid)
+        hb.blobs[blob_key] = encode_checkpoint_blob(mid)
         # Simulate park after fit: drop session, keep held model.
         if engine.sessions:
             engine.drop_session(engine.sessions[0].session_id)
