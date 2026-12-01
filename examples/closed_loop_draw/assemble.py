@@ -102,6 +102,11 @@ def _default_spatial_pipeline(in_channels: int) -> list[dict[str, Any]]:
     ]
 
 
+def _weight_decay(cfg: dict[str, Any]) -> float:
+    """``optimization.weight_decay`` (an L2 penalty, which the engine calls lam_l2; the launcher reads the same key, ``src/launcher/payload.py``): 0.0 when absent, so a config without it builds the model it always did."""
+    return float((cfg.get("optimization") or {}).get("weight_decay") or 0.0)
+
+
 def make_cnn(cfg: dict[str, Any], *, seed: int = 0):
     # schema_template (TM authority) wins; legacy cnn_encoder keys are fallback.
     st = _schema_template(cfg)
@@ -130,7 +135,7 @@ def make_cnn(cfg: dict[str, Any], *, seed: int = 0):
         optimizer="adam",
         task_type="regression",
         lam_l1=0.0,
-        lam_l2=0.0,
+        lam_l2=_weight_decay(cfg),
         p_dropout=0.0,
         contract_list_enabled=False,
         cnn_config={
@@ -181,7 +186,7 @@ def make_mhsa(cfg: dict[str, Any], *, seed: int = 1):
             "use_input_proj": bool(_pick("use_input_proj", False)),
         },
         contract_list_enabled=True,
-        lam_l2=0.0,
+        lam_l2=_weight_decay(cfg),
         lam_l1=0.0,
     )
 
