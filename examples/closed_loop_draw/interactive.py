@@ -813,6 +813,23 @@ class DrawInteractiveApp:
         self._fresh_procs = getattr(self, "_fresh_procs", [])
         self._fresh_procs.append(subprocess.Popen([sys.executable, "-m", "examples.closed_loop_draw.fresh_worker", str(job_path)], env=env, stdout=log, stderr=log, cwd=str(Path(__file__).resolve().parents[2])))
 
+    def _show_live_fresh(self) -> None:
+        """The fresh comparison model working its drawing out, boundary by boundary, while it trains in its own process. The fresh panel only: the left canvas is the trainer's own live picture."""
+        d = self.brain_demo
+        if self._closing or self.ax_fresh is None or not hasattr(d, "live_fresh"):      # an older Training Manager checkout shows the finished pair only
+            return
+        p = d.live_fresh()
+        if p is None or (p["round"], p["k"]) == getattr(self, "_live_seen", None):
+            return
+        self._live_seen = (p["round"], p["k"])
+        if self.fresh_note is not None:
+            self.fresh_note.set_visible(False)
+        name = f", {p['drawing']}" if p.get("drawing") else ""
+        self.ax_fresh.set_title(f"Fresh model training, round {p['round']}{name}\nboundary {p['k']} of {p['of']}, {p['own']} traj.", fontsize=8)
+        self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
+        self.mpl_canvas.draw_idle()
+
     def _fresh_tick(self) -> None:
         """Every few seconds: merge the comparisons that have ended (the window does it too at each round)."""
         if self._closing:
@@ -822,6 +839,8 @@ class DrawInteractiveApp:
                 for n in self.brain_demo.poll_background():
                     self._brain_log(f"the fresh comparison of round {n} has ended")
                 self._refresh_header()
+            if self.brain_demo is not None:
+                self._show_live_fresh()      # also while a round runs: the round's own window updates run this timer
         except Exception as e:
             print(f"fresh tick: {type(e).__name__}: {e}")
         self._after_ids = getattr(self, "_after_ids", []) + [self.root.after(3000, self._fresh_tick)]
