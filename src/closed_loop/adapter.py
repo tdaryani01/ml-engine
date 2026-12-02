@@ -55,8 +55,12 @@ class LinearAdapter:
         self._db.fill(0.0)
 
     def apply_pending(self, lr: float) -> None:
+        from src import grad_stats
+
         self._t += 1
         lr = float(lr)
+        track = grad_stats.in_step_scope() and grad_stats.enabled()      # a part of an actor's step: its squares join the step's one observation (src/grad_stats.step_scope)
+        g_sq = u_sq = w_sq = 0.0
         for p, g, m, v in (
             (self.W, self._dW, self._mW, self._vW),
             (self.b, self._db, self._mb, self._vb),
@@ -65,5 +69,12 @@ class LinearAdapter:
             v[:] = self.beta2 * v + (1.0 - self.beta2) * (g * g)
             m_hat = m / (1.0 - self.beta1**self._t)
             v_hat = v / (1.0 - self.beta2**self._t)
-            p -= np.float32(lr) * m_hat / (np.sqrt(v_hat) + self.eps)
+            upd = np.float32(lr) * m_hat / (np.sqrt(v_hat) + self.eps)
+            if track:
+                g_sq += grad_stats.sq_norm((g,))
+                u_sq += grad_stats.sq_norm((upd,))
+                w_sq += grad_stats.sq_norm((p,))      # as it goes into the update
+            p -= upd
+        if track:
+            grad_stats.record(g_sq, u_sq, w_sq)
         self.zero_grad()

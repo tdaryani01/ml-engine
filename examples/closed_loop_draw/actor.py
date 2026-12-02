@@ -182,7 +182,13 @@ class DrawActor:
                 self.goal_adapter.backward(self._dG_acc)
 
     def apply_updates(self, lr: float) -> None:
-        """One optimizer step over every actor parameter."""
+        """One optimizer step over every actor parameter. The parts' gradient statistics (src/grad_stats.py) are one observation of this step, not one per part."""
+        from src import grad_stats
+
+        with grad_stats.step_scope():
+            self._apply_updates(lr)
+
+    def _apply_updates(self, lr: float) -> None:
         self.conditioning.apply_pending(lr)
         if self.goal_adapter is not None:
             self.goal_adapter.apply_pending(lr)

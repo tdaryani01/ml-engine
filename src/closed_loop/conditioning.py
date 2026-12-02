@@ -55,5 +55,9 @@ class ConditioningBank:
         self._v = self.beta2 * self._v + (1.0 - self.beta2) * (g * g)
         m_hat = self._m / (1.0 - self.beta1**self._t)
         v_hat = self._v / (1.0 - self.beta2**self._t)
-        self.embeddings -= np.float32(lr) * m_hat / (np.sqrt(v_hat) + self.eps)
+        upd = np.float32(lr) * m_hat / (np.sqrt(v_hat) + self.eps)
+        from src import grad_stats
+
+        grad_stats.record_part((g,), (upd,), (self.embeddings,))      # inside an actor's step_scope only; the weights as they go into the update
+        self.embeddings -= upd
         self.zero_grad()

@@ -282,3 +282,58 @@ def test_real_engine_a_step_after_an_evaluation_read_equals_the_same_step_withou
         assert la == lb and all(np.array_equal(x, y) for x, y in zip(a.app.cnn.weights, b.app.cnn.weights))      # the read leaks nothing into the next gradients, dropout masks included
     finally:
         a.close(); b.close()
+
+
+def test_set_l1_reaches_the_cnn_only_and_refuses_a_bad_value(monkeypatch):
+    s, _ = _build(monkeypatch)
+    s.app.cnn.lam_l1 = 0.0
+    s.app.mhsa.lam_l1 = 0.0
+    assert s.l1 == 0.0
+    s.set_l1(0.02)
+    assert s.app.cnn.lam_l1 == 0.02 and s.l1 == 0.02 and s.app.mhsa.lam_l1 == 0.0      # the MHSA's gradient has no L1 term in the engine
+    for bad in (-1.0, float("nan")):
+        with pytest.raises(ValueError):
+            s.set_l1(bad)
+    assert s.l1 == 0.02
+
+
+def test_session_grad_stats_drains_the_steps_since_the_last_call(monkeypatch):
+    from src import grad_stats
+
+    s, _ = _build(monkeypatch)
+    grad_stats.drain()
+    grad_stats.STATS.observe(4.0, 1.0, 100.0)
+    out = s.grad_stats()
+    assert out["grad_norm_mean"] == 2.0 and out["update_weight_ratio"] == 0.1
+    assert s.grad_stats() == {}                           # reset by the read
+
+
+def test_real_engine_a_train_reports_the_three_gradient_numbers_one_observation_per_step_and_the_weights_do_not_change(monkeypatch):
+    from src import grad_stats
+
+    a, _ = _real_session()
+    b, _ = _real_session()
+    grad_stats.drain()
+    la = a.train(3)
+    got = a.grad_stats()
+    assert set(got) == {"grad_norm_mean", "grad_norm_var", "update_weight_ratio"} and all(np.isfinite(v) for v in got.values())      # the adapter and the embeddings join the MHSA and the CNN
+    assert a.grad_stats() == {}
+    monkeypatch.setenv("ML_GRAD_STATS", "0")
+    lb = b.train(3)
+    monkeypatch.delenv("ML_GRAD_STATS")
+    assert np.array_equal(la, lb)                         # observing changes nothing the run computes (same seed, same losses)
+    assert b.grad_stats() == {}
+    a.close()
+    b.close()
+
+
+def test_real_engine_l1_changes_the_cnn_trajectory_and_zero_is_the_session_it_was():
+    a, _ = _real_session()
+    b, _ = _real_session()
+    c, _ = _real_session()
+    c.set_l1(0.0)
+    b.set_l1(5.0)
+    la, lb, lc = a.train(2), b.train(2), c.train(2)
+    assert np.array_equal(la, lc) and not np.allclose(la, lb, rtol=1e-6, atol=0.0)
+    for s in (a, b, c):
+        s.close()
