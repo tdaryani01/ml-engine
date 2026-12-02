@@ -824,8 +824,7 @@ class DrawInteractiveApp:
         self._live_seen = (p["round"], p["k"])
         if self.fresh_note is not None:
             self.fresh_note.set_visible(False)
-        name = f", {p['drawing']}" if p.get("drawing") else ""
-        self.ax_fresh.set_title(f"Fresh model training, round {p['round']}{name}\nboundary {p['k']} of {p['of']}, {p['own']} traj.", fontsize=8)
+        self.ax_fresh.set_title(f"Fresh training, round {p['round']}: {p['k']} of {p['of']}", fontsize=8)      # one line: a second one is cut off at the top of the window
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
         self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
         self.mpl_canvas.draw_idle()
