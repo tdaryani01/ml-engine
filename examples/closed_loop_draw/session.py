@@ -225,6 +225,24 @@ class DrawSession:
             part.lam_l2 = wd
 
     @property
+    def l1(self) -> float:
+        return float((self.cfg.get("regularization") or {}).get("l1") or 0.0)
+
+    def set_l1(self, l1: float) -> None:
+        """Change the L1 penalty (the engine's ``lam_l1``) for the next update. Only the CNN reads it (``cnn_network`` adds ``lam_l1 / m * sign(w)`` to its gradients and ``lam_l1`` to its cost); the MHSA's gradient has no L1 term in the engine (its ``lam_l1`` is stored and unused), so the knob reaches the CNN only, as dropout does. Weights and moments are untouched; 0 = off, the default."""
+        l1 = float(l1)
+        if not l1 >= 0.0:
+            raise ValueError(f"L1 must be a number >= 0, got {l1!r}")
+        self.cfg.setdefault("regularization", {})["l1"] = l1
+        self.app.cnn.lam_l1 = l1
+
+    def grad_stats(self) -> dict[str, float]:
+        """The gradient statistics of the update steps since the last call, then reset (``grad_norm_mean``, ``grad_norm_var``, ``update_weight_ratio``; only what was observed; empty when switched off or no step ran). The engine's accumulator is one per process: a caller reads it after each ``train(n)`` it wants a boundary for."""
+        from src import grad_stats
+
+        return grad_stats.drain()
+
+    @property
     def batch_size(self) -> int:
         return int(self.app.batch_size)
 

@@ -133,7 +133,7 @@ class AdamOptimizer(Optimizer):
                     betas[i] -= upd_t
 
         if track:
-            grad_stats.STATS.observe(g_sq, u_sq, w_sq)
+            grad_stats.record(g_sq, u_sq, w_sq)
 
 
 class SGDOptimizer(Optimizer):
@@ -202,4 +202,4 @@ class SGDOptimizer(Optimizer):
                     betas[i] -= self.vs_beta[i]
 
         if track:
-            grad_stats.STATS.observe(g_sq, u_sq, w_sq)
+            grad_stats.record(g_sq, u_sq, w_sq)

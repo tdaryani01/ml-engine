@@ -126,3 +126,80 @@ def test_the_trace_does_not_change_the_weights(tmp_path, monkeypatch):
     AdamOptimizer(lr=0.1).update(weights=w2, biases=b2, grad_weights=gw2, grad_biases=gb2, m_samples=1, lam_l2=0.0, active_lr=0.1)
     assert np.array_equal(w[0], w2[0]) and np.array_equal(b[0], b2[0])
     grad_stats.drain()
+
+
+# ---- the step scope: a step made of several parts is ONE observation (closed-loop actors) -----------------------------------------------
+
+
+def _adapter_step(seed=0):
+    from src.closed_loop.adapter import LinearAdapter
+
+    a = LinearAdapter(3, 2, seed=seed)
+    a._dW[:] = np.arange(6, dtype=np.float32).reshape(3, 2) * 0.1
+    a._db[:] = 0.05
+    return a
+
+
+def test_outside_a_step_scope_a_part_observes_nothing_new_and_its_update_is_bit_equal():
+    grad_stats.drain()
+    a, b = _adapter_step(), _adapter_step()
+    a.apply_pending(0.01)
+    assert grad_stats.drain() == {}                       # no scope: the adapter observes nothing, as before
+    with grad_stats.step_scope():
+        b.apply_pending(0.01)
+    assert np.array_equal(a.W, b.W) and np.array_equal(a.b, b.b)      # the observation does not touch the weights
+    grad_stats.drain()
+
+
+def test_inside_a_step_scope_the_parts_of_one_step_are_one_observation_with_exact_squares():
+    from src.closed_loop.conditioning import ConditioningBank
+
+    grad_stats.drain()
+    a, bank = _adapter_step(), ConditioningBank(2, 3, seed=0)
+    bank._d_emb[:] = 0.2
+    g_sq = float((a._dW.astype(np.float64) ** 2).sum() + (a._db.astype(np.float64) ** 2).sum() + (bank._d_emb.astype(np.float64) ** 2).sum())
+    w_before = float((a.W.astype(np.float64) ** 2).sum() + (a.b.astype(np.float64) ** 2).sum() + (bank.embeddings.astype(np.float64) ** 2).sum())
+    with grad_stats.step_scope():
+        a.apply_pending(0.01)
+        bank.apply_pending(0.01)
+        assert grad_stats.STATS.drain() == {}             # nothing observed until the step ends
+    out = grad_stats.drain()
+    assert math.isclose(out["grad_norm_mean"], math.sqrt(g_sq), rel_tol=1e-6) and out["grad_norm_var"] == 0.0      # one step: one norm, not two
+    assert 0.0 < out["update_weight_ratio"] < 1.0 and w_before > 0.0
+    with grad_stats.step_scope():
+        a._dW[:] = 1.0
+        a.apply_pending(0.01)
+    with grad_stats.step_scope():
+        a._dW[:] = 2.0
+        a.apply_pending(0.01)
+    assert grad_stats.drain()["grad_norm_var"] > 0.0      # two steps: a spread
+
+
+def test_an_optimizer_inside_a_scope_joins_the_step_and_outside_it_observes_at_once():
+    w, b, gw, gb = _problem()
+    grad_stats.drain()
+    AdamOptimizer(lr=0.1).update(weights=w, biases=b, grad_weights=gw, grad_biases=gb, m_samples=1, lam_l2=0.0, active_lr=0.1)
+    alone = grad_stats.drain()
+    assert "grad_norm_mean" in alone                      # unchanged for every caller without a scope
+    a = _adapter_step()
+    w, b, gw, gb = _problem()
+    with grad_stats.step_scope():
+        AdamOptimizer(lr=0.1).update(weights=w, biases=b, grad_weights=gw, grad_biases=gb, m_samples=1, lam_l2=0.0, active_lr=0.1)
+        a.apply_pending(0.01)
+    joined = grad_stats.drain()
+    assert joined["grad_norm_mean"] > alone["grad_norm_mean"] and joined["grad_norm_var"] == 0.0      # the part's gradient is in the one step
+
+
+def test_scopes_nest_and_a_switched_off_engine_observes_nothing(monkeypatch):
+    grad_stats.drain()
+    a = _adapter_step()
+    with grad_stats.step_scope():
+        with grad_stats.step_scope():
+            a.apply_pending(0.01)
+        assert grad_stats.STATS.drain() == {}             # the inner exit does not close the step
+    assert "grad_norm_mean" in grad_stats.drain()
+    monkeypatch.setenv("ML_GRAD_STATS", "0")
+    with grad_stats.step_scope():
+        _adapter_step().apply_pending(0.01)
+    monkeypatch.delenv("ML_GRAD_STATS")
+    assert grad_stats.drain() == {}

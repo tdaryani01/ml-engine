@@ -90,6 +90,46 @@ def observe_grads(grad_arrays: Iterable[object | None]) -> None:
         STATS.observe(sq_norm(grad_arrays))
 
 
+_SCOPE = threading.local()
+
+
+class step_scope:
+    """One optimiser STEP made of several parts (a closed-loop actor updates its adapter, embeddings, encoder and attention one after the other): inside the scope every observer adds its squares to ONE pending step, and leaving the outermost scope observes it once, so the per-step mean and variance count a step, not a part. Outside a scope nothing changes: ``record`` observes at once, ``record_part`` does nothing."""
+
+    def __enter__(self) -> "step_scope":
+        depth = getattr(_SCOPE, "depth", 0)
+        if depth == 0:
+            _SCOPE.sums = None
+        _SCOPE.depth = depth + 1
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        _SCOPE.depth -= 1
+        if _SCOPE.depth == 0:
+            sums, _SCOPE.sums = getattr(_SCOPE, "sums", None), None
+            if sums is not None and enabled():
+                STATS.observe(*sums)
+
+
+def in_step_scope() -> bool:
+    return getattr(_SCOPE, "depth", 0) > 0
+
+
+def record(grad_sq: float, update_sq: float | None = None, weight_sq: float | None = None) -> None:
+    """One optimiser's step as squares: into the open ``step_scope`` when there is one, else observed at once (what every caller did before)."""
+    if not in_step_scope():
+        STATS.observe(grad_sq, update_sq, weight_sq)
+        return
+    cur = getattr(_SCOPE, "sums", None) or (0.0, None, None)
+    _SCOPE.sums = (cur[0] + grad_sq, None if update_sq is None else (cur[1] or 0.0) + update_sq, None if weight_sq is None else (cur[2] or 0.0) + weight_sq)
+
+
+def record_part(grad_arrays: Iterable[object | None], update_arrays: Iterable[object | None], weight_arrays: Iterable[object | None]) -> None:
+    """A part that has no observer of its own (an adapter's or an embedding's Adam step) adds its squares to the open ``step_scope``; with no scope open it does nothing, so a caller that never opens one sees no new statistics. ``weight_arrays`` are the weights as they were BEFORE the update."""
+    if in_step_scope() and enabled():
+        record(sq_norm(grad_arrays), sq_norm(update_arrays), sq_norm(weight_arrays))
+
+
 def drain() -> dict[str, float]:
     try:
         flush_trace()      # the per-step series (side file) is closed at the same boundary as the statistics
