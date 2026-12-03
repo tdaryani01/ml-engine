@@ -244,7 +244,7 @@ class DrawInteractiveApp:
             else None
         )
         self.fresh_note = (      # the fresh panel before its model has started: a black square looks broken, so it says what it waits for
-            self.ax_fresh.text(0.5, 0.5, "starts after\nthe trainer's run", transform=self.ax_fresh.transAxes, ha="center", va="center", color="white", fontsize=9)
+            self.ax_fresh.text(0.5, 0.5, "starts with\nthe trainer's run", transform=self.ax_fresh.transAxes, ha="center", va="center", color="white", fontsize=9)
             if self.ax_fresh is not None
             else None
         )
