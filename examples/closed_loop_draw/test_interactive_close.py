@@ -119,6 +119,9 @@ def test_the_canvas_title_says_whose_picture_it_is():
         def set_title(self, t):
             self.t = t
 
+        def set_xlabel(self, x):
+            self.x = x
+
     class Im:
         def set_data(self, d):
             pass
@@ -135,7 +138,15 @@ def test_the_canvas_title_says_whose_picture_it_is():
     assert app.ax_canvas.t == "Canvas (fresh comparison model)"
     app.brain_demo = None      # the plain window: its own model
     app._show_canvas(x)
-    assert app.ax_canvas.t == "Canvas (model)"
+    assert app.ax_canvas.t == "Canvas (model)" and app.ax_canvas.x == ""
+    kept = {2: (2, 0.00123456, None)}
+    store = type("S", (), {"last_boundary": lambda self: max(kept, default=0), "get": lambda self, k: kept.get(k)})()
+    app.brain_demo = type("D", (), {"phase": "carried model", "kept_store": store})()
+    app._show_canvas(x)
+    assert app.ax_canvas.x == "fit 0.00123 (boundary 2)"      # the trainer's live picture carries its last measured fit
+    kept.clear()      # a new round: nothing measured yet, the old number does not stay
+    app._show_canvas(x)
+    assert app.ax_canvas.x == ""
 
 
 # --- --brain c4: the fresh comparison model beside the trainer's, and the stage header ---

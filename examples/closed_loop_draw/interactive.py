@@ -331,7 +331,14 @@ class DrawInteractiveApp:
         if self.ax_canvas.get_title() != title:
             self.ax_canvas.set_title(title)
         self.im_canvas.set_data(canvas_to_u8(nchw, sample=0))
+        self.ax_canvas.set_xlabel(self._trainer_fit_label())
         self.mpl_canvas.draw_idle()
+
+    def _trainer_fit_label(self) -> str:
+        """The trainer's last measured fit of this round, with the boundary it was measured at: the live picture is redrawn between boundaries, so the number is not of that exact picture. Empty = nothing measured yet, no brain demo, or an older Training Manager."""
+        store = getattr(getattr(self, "brain_demo", None), "kept_store", None)
+        last = store.get(store.last_boundary()) if store is not None else None
+        return f"fit {last[1]:.5f} (boundary {last[0]})" if last else ""
 
     def _show_target(self, nchw: np.ndarray) -> None:
         if self._closing:
