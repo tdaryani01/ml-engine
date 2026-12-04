@@ -336,6 +336,9 @@ class DrawInteractiveApp:
 
     def _trainer_fit_label(self) -> str:
         """The trainer's last measured fit of this round, with the boundary it was measured at: the live picture is redrawn between boundaries, so the number is not of that exact picture. Empty = nothing measured yet, no brain demo, or an older Training Manager."""
+        phase = str(getattr(getattr(self, "brain_demo", None), "phase", None) or "")
+        if "side run" in phase or phase.startswith("start race"):      # the picture is of another model than the kept run: its number would be read as the picture's
+            return ""
         store = getattr(getattr(self, "brain_demo", None), "kept_store", None)
         last = store.get(store.last_boundary()) if store is not None else None
         return f"fit {last[1]:.5f} (boundary {last[0]})" if last else ""
