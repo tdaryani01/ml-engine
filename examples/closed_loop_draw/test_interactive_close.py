@@ -116,10 +116,10 @@ def test_the_canvas_title_says_whose_picture_it_is():
         def get_title(self):
             return self.t
 
-        def set_title(self, t):
+        def set_title(self, t, **k):
             self.t = t
 
-        def set_xlabel(self, x):
+        def set_xlabel(self, x, **k):
             self.x = x
 
     class Im:
@@ -143,7 +143,7 @@ def test_the_canvas_title_says_whose_picture_it_is():
     store = type("S", (), {"last_boundary": lambda self: max(kept, default=0), "get": lambda self, k: kept.get(k)})()
     app.brain_demo = type("D", (), {"phase": "carried model", "kept_store": store})()
     app._show_canvas(x)
-    assert app.ax_canvas.x == "fit 0.00123 (boundary 2)"      # the trainer's live picture carries its last measured fit
+    assert app.ax_canvas.x == "fit 0.00123\nboundary 2"      # the trainer's live picture carries its last measured fit
     kept.clear()      # a new round: nothing measured yet, the old number does not stay
     app._show_canvas(x)
     assert app.ax_canvas.x == ""
@@ -204,7 +204,7 @@ def test_pair_shows_both_canvases_and_both_fits_and_says_when_the_trainer_run_is
     kept = (4, 0.0123, np.full((28, 28), 0.5))
     DrawInteractiveApp._show_pair(app, {"k": 6, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 60, "kept_last": 4, "carried_round": True})
     assert "held" in app.ax_canvas.title and "carried" in app.ax_canvas.title and app.fresh_note.visible is False and app.ax_fresh.title.startswith("Fresh model")
-    assert app.ax_canvas.xlabel == "fit 0.01230" and app.ax_fresh.xlabel == "fit 0.02000"
+    assert app.ax_canvas.xlabel.startswith("fit 0.01230\n") and app.ax_fresh.xlabel.startswith("fit 0.02000\n")
     assert int(app.im_canvas.a.max()) == 127 and int(app.im_fresh.a.max()) == 255
     assert app.header_var.get().startswith("Round 3")
     DrawInteractiveApp._show_pair(app, {"k": 3, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 30, "kept_last": 4, "carried_round": False})
@@ -269,6 +269,15 @@ def test_a_finished_background_comparison_puts_its_picture_number_and_round_in_t
     app._last_pair = None
     kept = (4, 0.0123, np.full((28, 28), 0.5))
     DrawInteractiveApp._show_pair(app, {"k": 6, "fresh_fit": 0.02, "fresh": np.ones((28, 28)), "kept": kept, "own": 60, "kept_last": 4, "round": 127, "finished": True})
-    assert "round 127" in app.ax_fresh.title and app.ax_fresh.xlabel == "fit 0.02000" and int(app.im_fresh.a.max()) == 255 and app.fresh_note.visible is False
+    assert "round 127" in app.ax_fresh.title and app.ax_fresh.xlabel.startswith("fit 0.02000\n") and int(app.im_fresh.a.max()) == 255 and app.fresh_note.visible is False
     DrawInteractiveApp._clear_fresh(app)      # the next try starts: the last finished comparison stays
     assert "round 127" in app.ax_fresh.title and int(app.im_fresh.a.max()) == 255
+
+
+def test_the_reach_line_shows_each_models_trajectories_and_the_trainers_trial_cost():
+    from examples.closed_loop_draw.interactive import DrawInteractiveApp as App
+
+    p = {"reach": {"level": 0.001, "trainer": 90, "fresh": 120, "beside": 310}}
+    assert App._reach_label(p, "trainer") == "\nwithin 10% at 90 traj. (+310 trials)"
+    assert App._reach_label(p, "fresh") == "\nwithin 10% at 120 traj."
+    assert App._reach_label({}, "fresh") == ""      # an older Training Manager, or a comparison still running
