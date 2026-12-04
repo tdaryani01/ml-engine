@@ -248,7 +248,7 @@ class DrawInteractiveApp:
             if self.ax_fresh is not None
             else None
         )
-        self.fig.tight_layout()
+        self.fig.subplots_adjust(left=0.02, right=0.98, top=0.86, bottom=0.20, wspace=0.12)      # fixed room for the two-line titles and numbers: tight_layout ran before they existed and they were cut off
 
         self.mpl_canvas = FigureCanvasTkAgg(self.fig, master=right)
         self.mpl_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -295,6 +295,20 @@ class DrawInteractiveApp:
         self.ax_canvas.set_xlabel("")
         self.mpl_canvas.draw_idle()
 
+    @staticmethod
+    def _reach_label(p: dict, who: str) -> str:
+        """The trajectories this model needed to reach the level both reached (Training Manager's ``reach``); "" for an older checkout or a comparison still running."""
+        r = p.get("reach")
+        if not r:
+            return ""
+        out = f"\nwithin 10% at {r[who]} traj."
+        if who == "trainer":
+            if r.get("total") is not None:
+                out += f" ({r['total']} with trials)"
+            if r.get("whole") is not None:
+                out += f"\nwhole run {r['whole']:.2f}x fresh"
+        return out
+
     def _show_pair(self, p: dict) -> None:
         """One boundary of the fresh comparison model: the trainer's canvas at the same count of its own training on the left (held at its last one when the trainer's run was shorter; the title says so), the fresh model's on the right, both fits under the pictures. Display only."""
         if self._closing:
@@ -307,17 +321,17 @@ class DrawInteractiveApp:
             held = "\nheld: its run ended earlier" if k > p.get("kept_last", kk) else ""
             start = "carried" if p.get("carried_round") and p.get("went_on") != "fresh" else "fresh start"
             rd = f"round {p['round']}, " if p.get("round") else ""
-            self.ax_canvas.set_title(f"Trainer ({rd}{start}), {kk * (own // k)} traj.{held}", fontsize=8)
+            self.ax_canvas.set_title(f"Trainer ({rd}{start}){held}", fontsize=8)
             self.im_canvas.set_data((np.clip(karr, 0.0, 1.0) * 255.0).astype(np.uint8))
-            self.ax_canvas.set_xlabel(f"fit {kfit:.5f}")
+            self.ax_canvas.set_xlabel(f"fit {kfit:.5f}\n{kk * (own // k)} traj." + self._reach_label(p, "trainer"), fontsize=8)
         else:
             self.ax_canvas.set_title("Trainer: no canvas at this count", fontsize=8)
             self.ax_canvas.set_xlabel("")
-        self.ax_fresh.set_title(f"Fresh model, round {p['round']}, {own} traj." if p.get("round") else f"Fresh model, {own} traj.", fontsize=8)
+        self.ax_fresh.set_title(f"Fresh model (round {p['round']})" if p.get("round") else "Fresh model", fontsize=8)
         if self.fresh_note is not None:
             self.fresh_note.set_visible(False)
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
-        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\n{own} traj." + self._reach_label(p, "fresh"), fontsize=8)
         self.mpl_canvas.draw_idle()
         self._refresh_header()
         self._pump()
@@ -336,9 +350,12 @@ class DrawInteractiveApp:
 
     def _trainer_fit_label(self) -> str:
         """The trainer's last measured fit of this round, with the boundary it was measured at: the live picture is redrawn between boundaries, so the number is not of that exact picture. Empty = nothing measured yet, no brain demo, or an older Training Manager."""
+        phase = str(getattr(getattr(self, "brain_demo", None), "phase", None) or "")
+        if "side run" in phase or phase.startswith("start race"):      # the picture is of another model than the kept run: its number would be read as the picture's
+            return ""
         store = getattr(getattr(self, "brain_demo", None), "kept_store", None)
         last = store.get(store.last_boundary()) if store is not None else None
-        return f"fit {last[1]:.5f} (boundary {last[0]})" if last else ""
+        return f"fit {last[1]:.5f}\nboundary {last[0]}" if last else ""
 
     def _show_target(self, nchw: np.ndarray) -> None:
         if self._closing:
@@ -831,9 +848,9 @@ class DrawInteractiveApp:
         self._live_seen = (p["round"], p["k"])
         if self.fresh_note is not None:
             self.fresh_note.set_visible(False)
-        self.ax_fresh.set_title(f"Fresh training, round {p['round']}: {p['k']} of {p['of']}", fontsize=8)      # one line: a second one is cut off at the top of the window
+        self.ax_fresh.set_title(f"Fresh training, round {p['round']}", fontsize=8)      # one line: a second one is cut off at the top of the window
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
-        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}")
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\nboundary {p['k']} of {p['of']}", fontsize=8)
         self.mpl_canvas.draw_idle()
 
     def _fresh_tick(self) -> None:
