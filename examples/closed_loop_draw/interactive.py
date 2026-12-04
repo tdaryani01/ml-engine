@@ -248,7 +248,7 @@ class DrawInteractiveApp:
             if self.ax_fresh is not None
             else None
         )
-        self.fig.subplots_adjust(left=0.02, right=0.98, top=0.86, bottom=0.20, wspace=0.12)      # fixed room for the two-line titles and numbers: tight_layout ran before they existed and they were cut off
+        self.fig.subplots_adjust(left=0.02, right=0.98, top=0.86, bottom=0.25, wspace=0.12)      # fixed room for the two-line titles and numbers: tight_layout ran before they existed and they were cut off
 
         self.mpl_canvas = FigureCanvasTkAgg(self.fig, master=right)
         self.mpl_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -323,7 +323,7 @@ class DrawInteractiveApp:
             rd = f"round {p['round']}, " if p.get("round") else ""
             self.ax_canvas.set_title(f"Trainer ({rd}{start}){held}", fontsize=8)
             self.im_canvas.set_data((np.clip(karr, 0.0, 1.0) * 255.0).astype(np.uint8))
-            self.ax_canvas.set_xlabel(f"fit {kfit:.5f}\n{kk * (own // k)} traj." + self._reach_label(p, "trainer"), fontsize=8)
+            self.ax_canvas.set_xlabel(f"fit {kfit:.5f}\nboundary {kk} · {kk * (own // k)} traj. on its path" + self._reach_label(p, "trainer"), fontsize=8)
         else:
             self.ax_canvas.set_title("Trainer: no canvas at this count", fontsize=8)
             self.ax_canvas.set_xlabel("")
@@ -331,7 +331,7 @@ class DrawInteractiveApp:
         if self.fresh_note is not None:
             self.fresh_note.set_visible(False)
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
-        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\n{own} traj." + self._reach_label(p, "fresh"), fontsize=8)
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\nboundary {k} · {own} traj." + self._reach_label(p, "fresh"), fontsize=8)
         self.mpl_canvas.draw_idle()
         self._refresh_header()
         self._pump()
@@ -351,11 +351,20 @@ class DrawInteractiveApp:
     def _trainer_fit_label(self) -> str:
         """The trainer's last measured fit of this round, with the boundary it was measured at: the live picture is redrawn between boundaries, so the number is not of that exact picture. Empty = nothing measured yet, no brain demo, or an older Training Manager."""
         phase = str(getattr(getattr(self, "brain_demo", None), "phase", None) or "")
-        if "side run" in phase or phase.startswith("start race"):      # the picture is of another model than the kept run: its number would be read as the picture's
-            return ""
+        used = self._budget_used()
+        if "side run" in phase or phase.startswith("start race"):      # the picture is of another model than the kept run: its fit would be read as the picture's; the round's budget still applies
+            return used
         store = getattr(getattr(self, "brain_demo", None), "kept_store", None)
         last = store.get(store.last_boundary()) if store is not None else None
-        return f"fit {last[1]:.5f}\nboundary {last[0]}" if last else ""
+        return f"fit {last[1]:.5f}\nboundary {last[0]}" + (f"\n{used}" if used else "") if last else used
+
+    def _budget_used(self) -> str:
+        """The trajectories the trainer's round has used of its budget (own path, start race and trials), as of the last boundary of its own path. Empty before the first one, or with an older Training Manager."""
+        d = getattr(self, "brain_demo", None)
+        st, prog = getattr(d, "stage", None), getattr(d, "_prog", None)
+        if not st or st.get("kind") not in ("kept", "trial", "race") or not prog or not prog.get("spent"):
+            return ""
+        return f"used {prog['spent']} of {prog['budget']} traj."
 
     def _show_target(self, nchw: np.ndarray) -> None:
         if self._closing:
@@ -850,7 +859,7 @@ class DrawInteractiveApp:
             self.fresh_note.set_visible(False)
         self.ax_fresh.set_title(f"Fresh training, round {p['round']}", fontsize=8)      # one line: a second one is cut off at the top of the window
         self.im_fresh.set_data((np.clip(p["fresh"], 0.0, 1.0) * 255.0).astype(np.uint8))
-        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\nboundary {p['k']} of {p['of']}", fontsize=8)
+        self.ax_fresh.set_xlabel(f"fit {p['fresh_fit']:.5f}\nboundary {p['k']} of {p['of']}\nused {p['own']} of {p['of'] * p['own'] // p['k']} traj.", fontsize=8)
         self.mpl_canvas.draw_idle()
 
     def _fresh_tick(self) -> None:
