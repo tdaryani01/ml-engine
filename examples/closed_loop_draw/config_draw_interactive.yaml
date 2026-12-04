@@ -6,6 +6,10 @@ meta:
   pipeline_name: closed_loop_draw_interactive
   output_dir: diagnostics_output/closed_loop_draw
 
+# The draw window's rate-up shock at ordinary stalls (maze design row P41; Training Manager shock_gate.py): ON by the owner's order 2026-12-04.
+# The rate-up move is then offered when the stored forecast expects it to win, plus a small exploring share.
+shock_forecast: true
+
 closed_loop:
   max_steps: 14
   batch_size: 8
