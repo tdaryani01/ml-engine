@@ -277,7 +277,7 @@ def test_a_finished_background_comparison_puts_its_picture_number_and_round_in_t
 def test_the_reach_line_shows_each_models_trajectories_and_the_trainers_trial_cost():
     from examples.closed_loop_draw.interactive import DrawInteractiveApp as App
 
-    p = {"reach": {"level": 0.001, "trainer": 90, "fresh": 120, "beside": 310}}
-    assert App._reach_label(p, "trainer") == "\nwithin 10% at 90 traj. (+310 trials)"
+    p = {"reach": {"level": 0.001, "trainer": 90, "fresh": 120, "beside": 310, "total": 240, "whole": 0.714}}
+    assert App._reach_label(p, "trainer") == "\nwithin 10% at 90 traj. (240 with trials)\nwhole run 0.71x fresh"
     assert App._reach_label(p, "fresh") == "\nwithin 10% at 120 traj."
     assert App._reach_label({}, "fresh") == ""      # an older Training Manager, or a comparison still running

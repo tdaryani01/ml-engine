@@ -248,7 +248,7 @@ class DrawInteractiveApp:
             if self.ax_fresh is not None
             else None
         )
-        self.fig.subplots_adjust(left=0.02, right=0.98, top=0.86, bottom=0.16, wspace=0.12)      # fixed room for the two-line titles and numbers: tight_layout ran before they existed and they were cut off
+        self.fig.subplots_adjust(left=0.02, right=0.98, top=0.86, bottom=0.20, wspace=0.12)      # fixed room for the two-line titles and numbers: tight_layout ran before they existed and they were cut off
 
         self.mpl_canvas = FigureCanvasTkAgg(self.fig, master=right)
         self.mpl_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
@@ -301,7 +301,13 @@ class DrawInteractiveApp:
         r = p.get("reach")
         if not r:
             return ""
-        return f"\nwithin 10% at {r[who]} traj." + (f" (+{r['beside']} trials)" if who == "trainer" else "")
+        out = f"\nwithin 10% at {r[who]} traj."
+        if who == "trainer":
+            if r.get("total") is not None:
+                out += f" ({r['total']} with trials)"
+            if r.get("whole") is not None:
+                out += f"\nwhole run {r['whole']:.2f}x fresh"
+        return out
 
     def _show_pair(self, p: dict) -> None:
         """One boundary of the fresh comparison model: the trainer's canvas at the same count of its own training on the left (held at its last one when the trainer's run was shorter; the title says so), the fresh model's on the right, both fits under the pictures. Display only."""
