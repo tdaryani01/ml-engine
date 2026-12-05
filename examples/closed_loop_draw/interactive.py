@@ -352,11 +352,12 @@ class DrawInteractiveApp:
         """The trainer's last measured fit of this round, with the boundary it was measured at: the live picture is redrawn between boundaries, so the number is not of that exact picture. Empty = nothing measured yet, no brain demo, or an older Training Manager."""
         phase = str(getattr(getattr(self, "brain_demo", None), "phase", None) or "")
         used = self._budget_used()
-        if "side run" in phase or phase.startswith("start race"):      # the picture is of another model than the kept run: its fit would be read as the picture's; the round's budget still applies
-            return used
         store = getattr(getattr(self, "brain_demo", None), "kept_store", None)
         last = store.get(store.last_boundary()) if store is not None else None
-        return f"fit {last[1]:.5f}\nboundary {last[0]}" + (f"\n{used}" if used else "") if last else used
+        if phase.startswith("start race"):      # the lanes of the race are not yet the trainer's run: no fit of it to show
+            return used
+        who = "trainer's own: " if "side run" in phase else ""      # the picture is then of another model: the fit stays on screen, named as the kept run's
+        return f"{who}fit {last[1]:.5f}\nboundary {last[0]}" + (f"\n{used}" if used else "") if last else used
 
     def _budget_used(self) -> str:
         """The trajectories the trainer's round has used of its budget (own path, start race and trials), as of the last boundary of its own path. Empty before the first one, or with an older Training Manager."""

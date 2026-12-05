@@ -14,8 +14,8 @@ def test_the_trainer_canvas_names_boundary_and_budget_used():
     assert _app()._trainer_fit_label() == "fit 0.00123\nboundary 21\nused 320 of 800 traj."
 
 
-def test_a_side_run_shows_the_budget_without_the_kept_fit():
-    assert _app("trial", "trial of rate_cut (a side run, not the kept run)")._trainer_fit_label() == "used 320 of 800 traj."
+def test_a_side_run_keeps_the_trainers_own_fit_named_as_its_own():
+    assert _app("trial", "trial of rate_cut (a side run, not the kept run)")._trainer_fit_label() == "trainer's own: fit 0.00123\nboundary 21\nused 320 of 800 traj."
 
 
 def test_no_budget_before_the_first_boundary():
