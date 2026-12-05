@@ -236,6 +236,7 @@ class CanvasReconstructionLoss:
         self._edt_cache: np.ndarray | None = None
         self._dist_cache_hw: tuple[int, int] | None = None
         self._dist_cache: np.ndarray | None = None  # (HW, HW), pixels / diag
+        self._kern_cache: tuple[tuple[int, int, float], np.ndarray] | None = None
 
     @property
     def anneal_enabled(self) -> bool:
@@ -350,6 +351,16 @@ class CanvasReconstructionLoss:
         self._dist_cache_hw = hw
         return self._dist_cache
 
+    def _soft_kernel(self, H: int, W: int) -> np.ndarray:
+        """exp(-d_pq/τ), fixed for a canvas size and τ: built once and reused (read-only)."""
+        tau_n = float(self.edt_soft_tau) / (float(np.hypot(H, W)) + 1e-8)
+        key = (int(H), int(W), tau_n)
+        if self._kern_cache is None or self._kern_cache[0] != key:
+            kern = np.exp(-self._pairwise_dist(H, W) / tau_n)  # (HW, HW)
+            kern.flags.writeable = False
+            self._kern_cache = (key, kern)
+        return self._kern_cache[1]
+
     def _soft_edt_plane(
         self, c_hw: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -361,9 +372,8 @@ class CanvasReconstructionLoss:
         Returns (D_hw, Z_flat, kern, gate_flat) with gate = 1_{shifted>0}.
         """
         H, W = c_hw.shape
-        d = self._pairwise_dist(H, W)
         tau_n = float(self.edt_soft_tau) / (float(np.hypot(H, W)) + 1e-8)
-        kern = np.exp(-d / tau_n)  # (HW, HW)
+        kern = self._soft_kernel(H, W)
         c_flat = np.clip(c_hw.reshape(-1), 0.0, None)
         eps = 1e-2
         Z = kern @ c_flat + eps
