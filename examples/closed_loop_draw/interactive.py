@@ -946,10 +946,22 @@ class DrawInteractiveApp:
 
     def _auto_target(self, i: int) -> np.ndarray:
         """Auto round ``i`` (from 1). With DRAW_REPEAT_SET=N every even round redraws the next of a fixed set of N drawings, so a drawing is visited again every 2N rounds; odd rounds, and every round when it is unset or 0, are new drawings."""
+        other = os.environ.get("DRAW_DRAWINGS_FROM")
+        if other:
+            return self._drawing_of(Path(other), i)
         n = int(os.environ.get("DRAW_REPEAT_SET") or 0)
         if n > 0 and i % 2 == 0:
             return self._random_target(self.REPEAT_SEED + (i // 2 - 1) % n)
         return self._random_target()
+
+    def _drawing_of(self, folder: Path, i: int) -> np.ndarray:
+        """DRAW_DRAWINGS_FROM=<another window's state folder>: round ``i`` gets the drawing that window's round ``i`` had, so a control run sees the same sequence. Past its last finished round Auto stops with this error."""
+        for line in (folder / "trace.jsonl").read_text().splitlines(keepends=True):
+            if line.endswith("\n"):
+                r = json.loads(line)
+                if r.get("round_no") == i and "drawing" in r:
+                    return np.load(folder / "drawings" / f"{r['drawing']}.npy")
+        raise RuntimeError(f"{folder} has no finished round {i}: nothing to follow")
 
     def _on_auto_toggle(self) -> None:
         """Auto on: rounds on new random drawings, one after the other, the one model carrying on, a sleep after every 5 rounds, until it is switched off (the running round finishes first) or Stop is pressed (the running round is dropped)."""
