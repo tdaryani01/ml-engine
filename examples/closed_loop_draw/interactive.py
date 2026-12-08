@@ -926,9 +926,9 @@ class DrawInteractiveApp:
         except _BrainStopped:
             self._brain_log("stopped: this try is not counted")
 
-    def _random_target(self) -> np.ndarray:
-        """A random drawing: one to three strokes (straight or bent) of 2-3 px, as (1, C, H, W) in [0, 1]."""
-        rng = np.random.default_rng()
+    def _random_target(self, seed: int | None = None) -> np.ndarray:
+        """A random drawing: one to three strokes (straight or bent) of 2-3 px, as (1, C, H, W) in [0, 1]. The same ``seed`` gives the same drawing."""
+        rng = np.random.default_rng(seed)
         yy, xx = np.mgrid[0:self.H, 0:self.W]
         img = np.zeros((self.H, self.W), dtype=np.float32)
         for _ in range(int(rng.integers(1, 4))):
@@ -941,6 +941,15 @@ class DrawInteractiveApp:
         return np.repeat(img[None, None, :, :], self.C, axis=1)
 
     AUTO_SLEEP_EVERY = 5      # Auto sleeps after every 5 rounds (the demo's sweep of five)
+
+    REPEAT_SEED = 20261207      # the fixed set's drawings are the same in every window
+
+    def _auto_target(self, i: int) -> np.ndarray:
+        """Auto round ``i`` (from 1). With DRAW_REPEAT_SET=N every even round redraws the next of a fixed set of N drawings, so a drawing is visited again every 2N rounds; odd rounds, and every round when it is unset or 0, are new drawings."""
+        n = int(os.environ.get("DRAW_REPEAT_SET") or 0)
+        if n > 0 and i % 2 == 0:
+            return self._random_target(self.REPEAT_SEED + (i // 2 - 1) % n)
+        return self._random_target()
 
     def _on_auto_toggle(self) -> None:
         """Auto on: rounds on new random drawings, one after the other, the one model carrying on, a sleep after every 5 rounds, until it is switched off (the running round finishes first) or Stop is pressed (the running round is dropped)."""
@@ -960,7 +969,7 @@ class DrawInteractiveApp:
         try:
             while not self._closing and not self._stop_requested and self.auto_var.get():      # a closed window starts no further round (the one in flight finishes whole: only Stop drops a round)
                 i += 1
-                self.custom_target = self._random_target()
+                self.custom_target = self._auto_target(i)
                 self.command_id, self.command_name = resolve_command("sketch")
                 self._show_target(self.custom_target)
                 self._brain_log(f"--- auto round {i}: a random drawing ---")
