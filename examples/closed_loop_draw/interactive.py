@@ -956,9 +956,11 @@ class DrawInteractiveApp:
                 demo = self._brain_demo()
                 n = demo.arm.round_no + 1
                 at, how = n - int(anchor), f"round {n}, anchor {int(anchor)}"
-                if at < 1 or (i == 1 and skip and at != i + skip):
+                if i == 1 and skip and at != i + skip:
                     raise RuntimeError(f"picture list: round {n} of the saved state with anchor {int(anchor)} gives line {at}, which does not fit (skip {skip})")
                 demo.list_line = at
+            if at < 1:      # a negative index would draw from the end of the list
+                raise RuntimeError(f"{listed}: there is no list line {at} ({how})")
             if at > len(lines):
                 raise RuntimeError(f"{listed} has {len(lines)} seeds: no picture for list line {at} ({how})")
             self._brain_log(f"picture list: line {at} of {len(lines)} ({how})")
