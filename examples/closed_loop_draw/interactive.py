@@ -946,6 +946,23 @@ class DrawInteractiveApp:
 
     def _auto_target(self, i: int) -> np.ndarray:
         """Auto round ``i`` (from 1). With DRAW_REPEAT_SET=N every even round redraws the next of a fixed set of N drawings, so a drawing is visited again every 2N rounds; odd rounds, and every round when it is unset or 0, are new drawings."""
+        listed = os.environ.get("DRAW_PICTURE_SEEDS")      # one drawing seed per line, line i for auto round i: every window given the same file draws the same pictures in the same order; past its last line Auto stops
+        if listed:
+            lines = Path(listed).read_text().split()
+            skip = int(os.environ.get("DRAW_PICTURE_SEEDS_SKIP") or 0)      # a window restarted later rejoins at line SKIP+1
+            at, how = i + skip, f"auto round {i}, skip {skip}"
+            anchor = os.environ.get("DRAW_PICTURE_SEEDS_ANCHOR")      # line = number of the round being drawn - anchor, read from the saved state: a restart needs no hand-set skip
+            if anchor:
+                demo = self._brain_demo()
+                n = demo.arm.round_no + 1
+                at, how = n - int(anchor), f"round {n}, anchor {int(anchor)}"
+                if at < 1 or (i == 1 and skip and at != i + skip):
+                    raise RuntimeError(f"picture list: round {n} of the saved state with anchor {int(anchor)} gives line {at}, which does not fit (skip {skip})")
+                demo.list_line = at
+            if at > len(lines):
+                raise RuntimeError(f"{listed} has {len(lines)} seeds: no picture for list line {at} ({how})")
+            self._brain_log(f"picture list: line {at} of {len(lines)} ({how})")
+            return self._random_target(int(lines[at - 1]))
         other = os.environ.get("DRAW_DRAWINGS_FROM")
         if other:
             return self._drawing_of(Path(other), i)
