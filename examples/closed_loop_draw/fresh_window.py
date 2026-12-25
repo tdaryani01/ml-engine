@@ -143,7 +143,8 @@ def window(run: Runner) -> None:
     from matplotlib.figure import Figure
 
     root = tk.Tk()
-    root.title("LOUDER STROKE NUMBER + FIXES: fresh model each round, no kicks. Left target, middle new code, right plain")
+    erase = "" if CHANGES["erase_on_full"] else ", ERASE OFF"
+    root.title(f"LOUDER STROKE NUMBER + FIXES{erase}: fresh model each round, no kicks. Left target, middle new code, right plain")
     fig = Figure(figsize=(9.6, 4.2), dpi=100)
     axes = [fig.add_subplot(1, 3, i) for i in (1, 2, 3)]
     ims = []
@@ -195,7 +196,10 @@ def main() -> int:
     ap.add_argument("--state", required=True)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--rounds", type=int, default=0, help="headless: stop after this many rounds (0 = the whole list)")
+    ap.add_argument("--erase-off", action="store_true", help="the new-code model runs without erase_on_full; everything else as usual")
     a = ap.parse_args()
+    if a.erase_off:
+        CHANGES["erase_on_full"] = False
     bootstrap_im2col_gemm_runtime()
     run = Runner(a)
     if not a.headless:
