@@ -72,15 +72,21 @@ def soft_stroke(
     Map A=[x0,y0,x1,y1] ∈ (-1,1)^4 → soft stroke (B, H, W) in [0, 1].
 
     stroke = exp(-dist^2 / (2 σ^2))
+
+    With a fifth column (closed_loop.stroke_ink) A[:, 4] is the stroke's ink in [0, 1]: stroke = ink * exp(...).
     """
     a = np.ascontiguousarray(action, dtype=np.float32)
-    if a.ndim != 2 or a.shape[1] != 4:
-        raise ValueError(f"action must be (B,4), got {a.shape}")
+    if a.ndim != 2 or a.shape[1] not in (4, 5):
+        raise ValueError(f"action must be (B,4) or (B,5) with ink, got {a.shape}")
     dist, aux = _segment_distance_grid(
         height, width, a[:, 0], a[:, 1], a[:, 2], a[:, 3]
     )
     inv = 1.0 / (2.0 * float(sigma) ** 2)
     stroke = np.exp(-dist.astype(np.float64) ** 2 * inv).astype(np.float32)
+    if a.shape[1] == 5:
+        ink = a[:, 4].reshape(-1, 1, 1)
+        aux["ink"], aux["shape_stroke"] = ink, stroke      # the full-ink stroke: the ink's gradient
+        stroke = (stroke * ink).astype(np.float32)
     aux["sigma"] = float(sigma)
     aux["inv"] = inv
     aux["stroke"] = stroke
@@ -173,4 +179,7 @@ def soft_stroke_action_grad(
         ],
         axis=1,
     ).astype(np.float32)
+    if "ink" in aux:      # the endpoint terms above already carry the ink through ``stroke``
+        d_ink = (d_stroke * aux["shape_stroke"]).reshape(dA.shape[0], -1).sum(axis=1).astype(np.float32)
+        dA = np.concatenate([dA, d_ink[:, None]], axis=1)
     return dA

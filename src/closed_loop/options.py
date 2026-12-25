@@ -56,6 +56,7 @@ def soft_canvas(cfg: dict[str, Any]):
     return SoftCanvasEnv(
         height=H, width=W, channels=C, sigma=float(cl.get("sigma", 0.1)),
         action_scale=float(cl.get("action_scale", 0.85)), continuity_weight=float(cl.get("continuity_weight", 0.0)),
+        stroke_ink=bool(cl.get("stroke_ink", False)), ink_cost=float(cl.get("stroke_ink_cost", 0.0)),
     )
 
 

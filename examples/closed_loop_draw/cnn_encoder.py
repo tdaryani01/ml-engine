@@ -2,6 +2,8 @@
 """CNN-as-UpstreamEncoder wrapper (app layer)."""
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 
 from src.cnn_network import CNNNetwork
@@ -20,6 +22,8 @@ class CnnUpstreamEncoder:
         self.cnn = cnn
         self._caches: list[ForwardCache] = []
         self._out_dim: int | None = None
+        self.own_memory = False                       # True: each encode keeps its own copy of the output and cache (otherwise the steps share one buffer and backward uses the last step's values for all)
+        self.input_grads: dict[int, np.ndarray] | None = None      # a dict: backward_at adds d(loss)/d(observation) of its step here
         self.clip_sd: float | None = None      # DrawSession.set_input_clip: the observation is clipped at this many sd around its mean (None = off, as before)
 
     @property
@@ -41,6 +45,8 @@ class CnnUpstreamEncoder:
         obs = self.clip(obs)
         cache = new_forward_cache(len(self.cnn.layers), len(self.cnn._dense_w_indices))
         out = self.cnn._forward(obs, training=True, cache=cache)
+        if self.own_memory:
+            out, cache = np.array(out, copy=True), copy.deepcopy(cache)
         self._caches.append(cache)
         self._out_dim = int(out.shape[1])
         return np.ascontiguousarray(out, dtype=np.float32)
@@ -52,7 +58,29 @@ class CnnUpstreamEncoder:
 
     def backward_at(self, step_idx: int, dV: np.ndarray) -> None:
         cache = self._caches[step_idx]
-        self.cnn.accumulate_grads_from_delta(cache, dV)
+        if self.input_grads is None:
+            self.cnn.accumulate_grads_from_delta(cache, dV)
+            return
+        layer = self.cnn.layers[0]
+        backward, got = layer.backward, []
+
+        def keep(*a, **k):
+            r = backward(*a, **k)
+            got.append(None if r is None else np.array(r, copy=True))
+            return r
+
+        had = "backward" in vars(layer)
+        layer.backward = keep
+        try:
+            self.cnn.accumulate_grads_from_delta(cache, dV)
+        finally:
+            if had:
+                layer.backward = backward
+            else:
+                del layer.backward
+        if len(got) != 1 or got[0] is None:
+            raise RuntimeError("the encoder's first layer gave no input gradient")
+        self.input_grads[step_idx] = self.input_grads.get(step_idx, 0) + got[0]
 
     def zero_grad(self) -> None:
         self.cnn.zero_pending_grads()

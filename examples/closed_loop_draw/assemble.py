@@ -12,6 +12,7 @@ import yaml
 from config.constants import EngineBackend
 from examples.closed_loop_draw.actor import DrawActor
 from examples.closed_loop_draw.cnn_encoder import CnnUpstreamEncoder
+from examples.closed_loop_draw.stroke_path import StrokePathFeedback
 from examples.closed_loop_draw.env import CanvasReconstructionLoss, SoftCanvasEnv
 from examples.closed_loop_draw.targets import target_circle
 from src.closed_loop import (
@@ -159,6 +160,10 @@ def make_mhsa(cfg: dict[str, Any], *, seed: int = 1):
         return mh.get(name, legacy_default)
 
     action_dim = int(_pick("action_dim", 4))
+    if cl.get("stroke_ink", False):      # the one switch: a stroke is its two ends and its ink
+        if action_dim != 4:
+            raise ValueError(f"closed_loop.stroke_ink adds the fifth number to a 4-number stroke; action_dim is {action_dim}, leave it at 4")
+        action_dim = 5
     # The interleaver fixes the emitted sequence length; max_seq_len must cover it.
     required_T = TokenInterleaver.seq_len(max_steps)
     provided_T = (
@@ -253,6 +258,7 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
         sigma=float(cl.get("sigma", 0.1)),
         action_scale=float(cl.get("action_scale", 0.85)),
         continuity_weight=float(cl.get("continuity_weight", 0.0)),
+        stroke_ink=bool(cl.get("stroke_ink", False)), ink_cost=float(cl.get("stroke_ink_cost", 0.0)),
     )
     loss_fn = CanvasReconstructionLoss(
         terminal_only=bool(cl.get("terminal_loss", True)),
@@ -284,6 +290,16 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
         loss_fn=loss_fn,
         max_steps=int(cl["max_steps"]),
     )
+    # four switches, all off by default (an old config runs as before)
+    actor.interleaver.number_amp = float(cl.get("stroke_number_amp", 0.0))
+    encoder.own_memory = bool(cl.get("own_stroke_memory", False))
+    env.erase_on_full = bool(cl.get("erase_on_full", False))
+    env.move_on_full = bool(cl.get("move_on_full", False))
+    if cl.get("adam_beta2") is not None:      # Adam's second memory, on every part that learns
+        for opt in (actor.mhsa.optimizer, actor.adapter, actor.action_embed, actor.conditioning, actor.goal_adapter, encoder.cnn.optimizer):
+            opt.beta2 = float(cl["adam_beta2"])
+    if cl.get("learn_stroke_path", False):
+        trainer.feedback = StrokePathFeedback(encoder)
     app = DrawApp(
         trainer=trainer,
         cnn=cnn,

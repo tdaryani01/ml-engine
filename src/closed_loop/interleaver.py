@@ -25,6 +25,12 @@ class TokenInterleaver:
 
     def __init__(self, d_model: int) -> None:
         self.d_model = int(d_model)
+        self.number_amp = 0.0      # > 0: every token also gets number_amp x the fixed sine position code of its place, so the model can tell the steps apart
+
+    def _number(self, T: int) -> np.ndarray:
+        d = self.d_model
+        p = np.arange(T)[:, None] / 10000 ** (2 * (np.arange(d) // 2) / d)
+        return np.where(np.arange(d) % 2, np.cos(p), np.sin(p)).astype(np.float32)
 
     @staticmethod
     def seq_len(t: int) -> int:
@@ -83,6 +89,8 @@ class TokenInterleaver:
             if A.shape != (B, self.d_model):
                 raise ValueError(f"A_{k} shape {A.shape} != ({B},{self.d_model})")
             X[:, self.action_index(k), :] = A
+        if self.number_amp:
+            X += self.number_amp * self._number(T)
         return X
 
     def split_dX(
