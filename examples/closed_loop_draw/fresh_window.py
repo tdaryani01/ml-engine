@@ -144,6 +144,8 @@ def window(run: Runner) -> None:
 
     root = tk.Tk()
     erase = "" if CHANGES["erase_on_full"] else ", ERASE OFF"
+    if CHANGES.get("move_on_full"):
+        erase = ", MOVE DON'T FADE + SHORT ADAM"
     root.title(f"LOUDER STROKE NUMBER + FIXES{erase}: fresh model each round, no kicks. Left target, middle new code, right plain")
     fig = Figure(figsize=(9.6, 4.2), dpi=100)
     axes = [fig.add_subplot(1, 3, i) for i in (1, 2, 3)]
@@ -197,7 +199,10 @@ def main() -> int:
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--rounds", type=int, default=0, help="headless: stop after this many rounds (0 = the whole list)")
     ap.add_argument("--erase-off", action="store_true", help="the new-code model runs without erase_on_full; everything else as usual")
+    ap.add_argument("--move-dont-fade", action="store_true", help="the new-code model runs with erase_on_full off, move_on_full on and Adam beta2 0.95")
     a = ap.parse_args()
+    if a.move_dont_fade:
+        CHANGES.update(erase_on_full=False, move_on_full=True, adam_beta2=0.95)
     if a.erase_off:
         CHANGES["erase_on_full"] = False
     bootstrap_im2col_gemm_runtime()

@@ -294,6 +294,10 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
     actor.interleaver.number_amp = float(cl.get("stroke_number_amp", 0.0))
     encoder.own_memory = bool(cl.get("own_stroke_memory", False))
     env.erase_on_full = bool(cl.get("erase_on_full", False))
+    env.move_on_full = bool(cl.get("move_on_full", False))
+    if cl.get("adam_beta2") is not None:      # Adam's second memory, on every part that learns
+        for opt in (actor.mhsa.optimizer, actor.adapter, actor.action_embed, actor.conditioning, actor.goal_adapter, encoder.cnn.optimizer):
+            opt.beta2 = float(cl["adam_beta2"])
     if cl.get("learn_stroke_path", False):
         trainer.feedback = StrokePathFeedback(encoder)
     app = DrawApp(

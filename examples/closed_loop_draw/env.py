@@ -48,6 +48,8 @@ class SoftCanvasEnv:
             raise ValueError("continuity_weight must be >= 0")
         self.canvas: np.ndarray | None = None
         self.erase_on_full = False
+        self.move_on_full = False
+        self._blocked: np.ndarray | None = None
         self.stack: list[dict] = []
 
     def obs_spec(self) -> tuple[int, ...]:
@@ -174,6 +176,13 @@ class SoftCanvasEnv:
         dA = (dA_scaled * np.float32(self.action_scale)).astype(np.float32)
         if self.stroke_ink:
             dA[:, 4] = dA_scaled[:, 4] * self._d_ink(step["action"])
+        if self.move_on_full:
+            # the "less ink here" push that a full pixel blocks still reaches the positions, never the ink; earlier strokes get it
+            # through its own sum, which starts from zero at the last stroke
+            carried = np.zeros_like(d_after) if t == len(self.stack) - 1 else self._blocked
+            self._blocked = carried + np.where((pre > 1.0) & (d_after > 0.0), d_after, 0.0).astype(d_after.dtype)
+            moved = soft_stroke_action_grad(np.sum(self._blocked, axis=1), step["aux"]) * np.float32(self.action_scale)
+            dA[:, :4] += moved[:, :4].astype(dA.dtype)
         return dA, d_before
 
     def action_grad(self, d_obs: np.ndarray) -> np.ndarray:
