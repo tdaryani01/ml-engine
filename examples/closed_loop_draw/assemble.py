@@ -159,6 +159,10 @@ def make_mhsa(cfg: dict[str, Any], *, seed: int = 1):
         return mh.get(name, legacy_default)
 
     action_dim = int(_pick("action_dim", 4))
+    if cl.get("stroke_ink", False):      # the one switch: a stroke is its two ends and its ink
+        if action_dim != 4:
+            raise ValueError(f"closed_loop.stroke_ink adds the fifth number to a 4-number stroke; action_dim is {action_dim}, leave it at 4")
+        action_dim = 5
     # The interleaver fixes the emitted sequence length; max_seq_len must cover it.
     required_T = TokenInterleaver.seq_len(max_steps)
     provided_T = (
@@ -253,6 +257,7 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
         sigma=float(cl.get("sigma", 0.1)),
         action_scale=float(cl.get("action_scale", 0.85)),
         continuity_weight=float(cl.get("continuity_weight", 0.0)),
+        stroke_ink=bool(cl.get("stroke_ink", False)), ink_cost=float(cl.get("stroke_ink_cost", 0.0)),
     )
     loss_fn = CanvasReconstructionLoss(
         terminal_only=bool(cl.get("terminal_loss", True)),

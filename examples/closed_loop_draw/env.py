@@ -14,6 +14,8 @@ class SoftCanvasEnv:
     Obs = canvas as NCHW float32 in [0,1].
 
     step(A): C <- clip(C + soft_stroke(action_scale * A), 0, 1)
+    With ``stroke_ink`` A has a fifth number in (-1, 1): ink = 1 - ((1 - a) / 2)^4 multiplies the stroke (not scaled by action_scale); a = 0, a new model, is 0.94.
+    ``ink_cost`` * mean ink over the strokes is added to the loss, so a stroke that adds nothing is worth switching off.
     ``action_scale`` < 1 keeps tanh actions off the ±1 cliff so ∂tanh stays alive.
     Stores a stack for reverse ``step_backward``.
 
@@ -31,7 +33,11 @@ class SoftCanvasEnv:
         sigma: float = 0.08,
         action_scale: float = 0.85,
         continuity_weight: float = 0.0,
+        stroke_ink: bool = False,
+        ink_cost: float = 0.0,
     ) -> None:
+        self.ink_cost = float(ink_cost)
+        self.stroke_ink = bool(stroke_ink)
         self.height = int(height)
         self.width = int(width)
         self.channels = int(channels)
@@ -64,7 +70,12 @@ class SoftCanvasEnv:
         assert self.canvas is not None
         before = np.array(self.canvas, copy=True)
         action = np.ascontiguousarray(action, dtype=np.float32)
+        n = 5 if self.stroke_ink else 4
+        if action.ndim != 2 or action.shape[1] != n:
+            raise ValueError(f"action must be (B,{n}) with stroke_ink {'on' if self.stroke_ink else 'off'}, got {action.shape}")
         scaled = action * np.float32(self.action_scale)
+        if self.stroke_ink:
+            scaled[:, 4] = 1.0 - ((1.0 - action[:, 4]) * 0.5) ** 4
         stroke, aux = soft_stroke(
             scaled, height=self.height, width=self.width, sigma=self.sigma
         )
@@ -102,8 +113,14 @@ class SoftCanvasEnv:
         dAs = [
             np.zeros_like(self.stack[t]["action"], dtype=np.float32) for t in range(T)
         ]
+        cost = 0.0
+        if self.stroke_ink and self.ink_cost > 0.0:
+            for t in range(T):
+                ink = self.stack[t]["scaled_action"][:, 4]
+                cost += self.ink_cost * float(ink.mean()) / T
+                dAs[t][:, 4] += np.float32(self.ink_cost / (T * ink.shape[0])) * self._d_ink(self.stack[t]["action"])
         if self.continuity_weight <= 0.0 or T < 2:
-            return 0.0, dAs
+            return cost, dAs
 
         w = float(self.continuity_weight)
         scale = float(self.action_scale)
@@ -125,7 +142,12 @@ class SoftCanvasEnv:
             dAs[t][:, 2:4] += (g * scale).astype(np.float32)
             dAs[t + 1][:, 0:2] -= (g * scale).astype(np.float32)
 
-        return float(w * total / float(n_pairs)), dAs
+        return float(w * total / float(n_pairs)) + cost, dAs
+
+    @staticmethod
+    def _d_ink(action: np.ndarray) -> np.ndarray:
+        """d ink / d a, the fifth raw number."""
+        return (2.0 * ((1.0 - action[:, 4]) * 0.5) ** 3).astype(np.float32)
 
     def step_backward(
         self, t: int, d_obs_after: np.ndarray
@@ -146,6 +168,8 @@ class SoftCanvasEnv:
         d_stroke = np.sum(d_pre, axis=1)
         dA_scaled = soft_stroke_action_grad(d_stroke, step["aux"])
         dA = (dA_scaled * np.float32(self.action_scale)).astype(np.float32)
+        if self.stroke_ink:
+            dA[:, 4] = dA_scaled[:, 4] * self._d_ink(step["action"])
         return dA, d_before
 
     def action_grad(self, d_obs: np.ndarray) -> np.ndarray:
