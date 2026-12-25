@@ -47,6 +47,7 @@ class SoftCanvasEnv:
         if self.continuity_weight < 0.0:
             raise ValueError("continuity_weight must be >= 0")
         self.canvas: np.ndarray | None = None
+        self.erase_on_full = False
         self.stack: list[dict] = []
 
     def obs_spec(self) -> tuple[int, ...]:
@@ -162,7 +163,10 @@ class SoftCanvasEnv:
         before = step["before"]
         stroke_nchw = step["stroke_nchw"]
         pre = before + stroke_nchw
-        gate = ((pre >= 0.0) & (pre <= 1.0)).astype(np.float32)
+        below = pre <= 1.0
+        if self.erase_on_full:      # a full pixel passes only a positive slope: the loss wants less ink there
+            below = below | (d_after > 0.0)
+        gate = ((pre >= 0.0) & below).astype(np.float32)
         d_pre = d_after * gate
         d_before = d_pre
         d_stroke = np.sum(d_pre, axis=1)

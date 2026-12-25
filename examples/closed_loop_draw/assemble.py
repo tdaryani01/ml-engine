@@ -12,6 +12,7 @@ import yaml
 from config.constants import EngineBackend
 from examples.closed_loop_draw.actor import DrawActor
 from examples.closed_loop_draw.cnn_encoder import CnnUpstreamEncoder
+from examples.closed_loop_draw.stroke_path import StrokePathFeedback
 from examples.closed_loop_draw.env import CanvasReconstructionLoss, SoftCanvasEnv
 from examples.closed_loop_draw.targets import target_circle
 from src.closed_loop import (
@@ -289,6 +290,12 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
         loss_fn=loss_fn,
         max_steps=int(cl["max_steps"]),
     )
+    # four switches, all off by default (an old config runs as before)
+    actor.interleaver.number_amp = float(cl.get("stroke_number_amp", 0.0))
+    encoder.own_memory = bool(cl.get("own_stroke_memory", False))
+    env.erase_on_full = bool(cl.get("erase_on_full", False))
+    if cl.get("learn_stroke_path", False):
+        trainer.feedback = StrokePathFeedback(encoder)
     app = DrawApp(
         trainer=trainer,
         cnn=cnn,
