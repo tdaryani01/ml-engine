@@ -48,6 +48,18 @@ def drawing(seed: int, move: float = 0.0, move_seed: int = 0) -> np.ndarray:
     return img[None, None]
 
 
+def get_reader(actor) -> dict:
+    return {n: (actor.reader._t if n == "_t" else np.array(getattr(actor.reader, n), copy=True)) for n in READER}
+
+
+def put_reader(actor, saved: dict) -> None:
+    for n in READER:
+        if n == "_t":
+            actor.reader._t = saved[n]
+        else:
+            getattr(actor.reader, n)[...] = saved[n]
+
+
 def end_output(s) -> np.ndarray:
     c = s.train_command
     with s._evaluating():
@@ -82,12 +94,7 @@ def main() -> int:
             memory = MemoryModel(task.size, d_code, width=MEMORY_WIDTH, scale=MEMORY_SCALE, seed=a.seed)
         if actor.reader is not None:
             if reader is not None:
-                for n in READER:
-                    v = reader[n]
-                    if n == "_t":
-                        actor.reader._t = v
-                    else:
-                        getattr(actor.reader, n)[...] = v
+                put_reader(actor, reader)
             code = None
             if memory.writes:      # nothing remembered yet: no token
                 if a.arm == "real":
@@ -109,7 +116,7 @@ def main() -> int:
         line = dict(k=k, arm=a.arm, seed=a.seed, group=r.get("group"), picture_seed=r["seed"], move=r.get("move", 0.0),
                     reached_at=next((i for i, v in enumerate(fits) if v <= 1.0), None), fits=fits)
         if actor.reader is not None:
-            reader = {n: (actor.reader._t if n == "_t" else np.array(getattr(actor.reader, n), copy=True)) for n in READER}
+            reader = get_reader(actor)
             line.update(reader_steps=reader["_t"], reader_size=float(np.linalg.norm(reader["W"])))
         with out.open("a") as f:
             f.write(json.dumps(line) + "\n")
