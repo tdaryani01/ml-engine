@@ -9,13 +9,13 @@ import numpy as np
 
 
 class MemoryModel:
-    def __init__(self, d_task: int, d_out: int, *, width: int, scale: float = 1.0, seed: int = 0) -> None:
+    def __init__(self, d_task: int, d_out: int, *, width: int, scale: float = 1.0, seed: int = 0, dtype: type = np.float64) -> None:
         rng = np.random.default_rng(int(seed))
         self.width = int(width)      # 0 = no random layer: the key is the task vector itself
         if self.width:
             self.R = (rng.standard_normal((self.width, int(d_task))) * float(scale)).astype(np.float64)
             self.c = rng.uniform(-np.pi, np.pi, self.width)
-        self.W = np.zeros((int(d_out), self.width or int(d_task)), dtype=np.float64)
+        self.W = np.zeros((int(d_out), self.width or int(d_task)), dtype=dtype)
         self.writes = 0
 
     def _key(self, task: np.ndarray) -> np.ndarray:
@@ -27,11 +27,12 @@ class MemoryModel:
         n = float(h @ h)
         if n == 0.0:
             return
-        self.W += np.outer(np.asarray(output, dtype=np.float64).reshape(-1) - self.W @ h, h) / n
+        h = h.astype(self.W.dtype)
+        self.W += np.outer(np.asarray(output, dtype=self.W.dtype).reshape(-1) - self.W @ h, h / self.W.dtype.type(n))
         self.writes += 1
 
     def read(self, task: np.ndarray) -> np.ndarray | None:
         """The memory's code for the output of this task, or None when nothing has been written yet."""
         if not self.writes:
             return None
-        return (self.W @ self._key(task)).astype(np.float32)
+        return (self.W @ self._key(task).astype(self.W.dtype)).astype(np.float32)
