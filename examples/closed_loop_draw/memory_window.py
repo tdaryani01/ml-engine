@@ -162,7 +162,8 @@ def window(run: Runner) -> None:
 
     root = tk.Tk()
     what = "STARTS from weights out of memory" if run.route == "weights" else "reads memory as a token"
-    root.title(f"MEMORY: middle {what}, right starts blank. Left target")
+    recall = ", NEW RECALL" if run.memory.exact else ""
+    root.title(f"MEMORY{recall}: middle {what}, right starts blank. Left target")
     fig = Figure(figsize=(9.6, 4.2), dpi=100)
     axes = [fig.add_subplot(1, 3, i) for i in (1, 2, 3)]
     ims = []
