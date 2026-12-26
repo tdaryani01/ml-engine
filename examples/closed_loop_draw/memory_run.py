@@ -24,7 +24,7 @@ from examples.closed_loop_draw.goal import DrawGoal
 from src.closed_loop.memory import MemoryModel
 from utils.conv_dispatch import bootstrap_im2col_gemm_runtime
 
-MEMORY_WIDTH, MEMORY_SCALE = 1024, 1.0      # measured on 400 end outputs, see the PR: own recall 200/210, a drawing moved by one pixel finds its source 163/200
+MEMORY_WIDTH, MEMORY_SCALE = 1024, 2.0      # measured on the actions of 210 blank rounds, see the PR: own recall 106/210, a drawing moved by one pixel finds its source 85/210
 CHANGES = dict(F.CHANGES, erase_on_full=False, move_on_full=True, adam_beta2=0.95)      # the move-don't-fade settings
 ARMS = ("blank", "empty", "random", "far", "real")
 READER = ("W", "_mW", "_vW", "_t")
