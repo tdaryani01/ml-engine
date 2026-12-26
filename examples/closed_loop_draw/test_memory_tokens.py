@@ -40,7 +40,7 @@ def test_nothing_remembered_is_identical_and_the_reader_learns_from_zero():
     assert plain.train(3) == slot.train(3)
     assert plain.fit() == slot.fit()
     r = slot.app.actor.reader
-    slot.app.actor.memory_code = np.random.default_rng(0).random(784).astype(np.float32)
+    slot.app.actor.memory_code = np.random.default_rng(0).random(70).astype(np.float32)
     slot.train(1)
     assert np.abs(r.W).max() > 0.0 and np.abs(r.b).max() == 0.0
 
@@ -48,7 +48,7 @@ def test_nothing_remembered_is_identical_and_the_reader_learns_from_zero():
 def test_reader_gradient_matches_finite_differences():
     s = _session(1)
     a = s.app.actor
-    a.memory_code = np.random.default_rng(0).random(784).astype(np.float32)
+    a.memory_code = np.random.default_rng(0).random(70).astype(np.float32)
     a.reader.W[...] = np.random.default_rng(1).normal(0, 0.01, a.reader.W.shape).astype(np.float32)
     s.fit()      # forward and backward, no update
     g = a.reader._dW.copy()

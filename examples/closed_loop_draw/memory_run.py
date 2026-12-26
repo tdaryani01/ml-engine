@@ -9,7 +9,8 @@ similar task" of the far arm, are kept by this script to run and score the test;
 Arms: blank (no slot), empty (a zero code), random (a new random code each round, as long and as strong as the memory's), far (the memory asked with the least similar task it
 has been fed), real (the memory asked with this round's task).
 
-The task is the pooled target the goal adapter gets; the end output is what the network draws at the end of the round."""
+The task is the pooled target the goal adapter gets. The end output is what the network itself puts out at the end of the round: the actions of one pass without
+dropout or update (the pass the fit is read from), flattened; not what the environment renders from them."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from examples.closed_loop_draw import fresh_window as F
+from examples.closed_loop_draw.goal import DrawGoal
 from src.closed_loop.memory import MemoryModel
 from utils.conv_dispatch import bootstrap_im2col_gemm_runtime
 
@@ -46,6 +48,13 @@ def drawing(seed: int, move: float = 0.0, move_seed: int = 0) -> np.ndarray:
     return img[None, None]
 
 
+def end_output(s) -> np.ndarray:
+    c = s.train_command
+    with s._evaluating():
+        actions = s.app.trainer.rollout_eval(goal=DrawGoal(command_ids=s._ids[c][:1], target=s._target[c][:1])).actions
+    return np.concatenate([np.asarray(a, dtype=np.float32)[0] for a in actions])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", required=True)
@@ -68,7 +77,7 @@ def main() -> int:
         s = F.make_session(spec, changes, a.seed, target)      # the same blank copy every round
         actor = s.app.actor
         task = actor._target_features(s._goal(s.train_command))[0].astype(np.float64)
-        d_code = int(target.size)
+        d_code = int(spec["cfg"]["closed_loop"]["max_steps"]) * int(actor.action_dim)
         if memory is None:
             memory = MemoryModel(task.size, d_code, width=MEMORY_WIDTH, scale=MEMORY_SCALE, seed=a.seed)
         if actor.reader is not None:
@@ -86,7 +95,7 @@ def main() -> int:
                 elif a.arm == "far":
                     code = memory.read(max(fed, key=lambda q: float(((q - task) ** 2).sum())))
                 elif a.arm == "random":
-                    code = noise.uniform(0.0, 1.0, d_code).astype(np.float32)
+                    code = noise.uniform(-1.0, 1.0, d_code).astype(np.float32)
                     code *= np.float32(np.linalg.norm(memory.read(task)) / np.linalg.norm(code))      # as strong as a real code, or it is a different test
                 else:
                     code = np.zeros(d_code, dtype=np.float32)
@@ -95,7 +104,7 @@ def main() -> int:
         while fits[-1] > 1.0 and len(fits) <= F.BOUNDARIES:
             s.train(F.STEPS)
             fits.append(float(s.fit()) / F.TARGET)
-        memory.write(task, np.asarray(s.canvas(), dtype=np.float32)[0])
+        memory.write(task, end_output(s))
         fed.append(task)
         line = dict(k=k, arm=a.arm, seed=a.seed, group=r.get("group"), picture_seed=r["seed"], move=r.get("move", 0.0),
                     reached_at=next((i for i, v in enumerate(fits) if v <= 1.0), None), fits=fits)

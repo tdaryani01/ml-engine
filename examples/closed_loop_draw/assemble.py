@@ -295,8 +295,8 @@ def assemble(cfg: dict[str, Any], *, seed: int = 0) -> DrawApp:
     encoder.own_memory = bool(cl.get("own_stroke_memory", False))
     env.erase_on_full = bool(cl.get("erase_on_full", False))
     env.move_on_full = bool(cl.get("move_on_full", False))
-    if int(cl.get("memory_tokens", 0)) > 0:      # the reader of a memory code; the code is the size of the network's end output
-        actor.add_reader(C * H * W, int(cl["memory_tokens"]))
+    if int(cl.get("memory_tokens", 0)) > 0:      # the reader of a memory code; the code is the size of the network's end output (all its actions of one pass)
+        actor.add_reader(int(cl["max_steps"]) * mhsa.action_dim, int(cl["memory_tokens"]))
     if cl.get("adam_beta2") is not None:      # Adam's second memory, on every part that learns
         for opt in (actor.mhsa.optimizer, actor.adapter, actor.action_embed, actor.conditioning, actor.goal_adapter, encoder.cnn.optimizer, actor.reader):
             if opt is None:
