@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 
-seeds = [int(x) for x in open(sys.argv[1]).read().split()]
+seeds = list(dict.fromkeys(int(x) for x in open(sys.argv[1]).read().split()))      # the list repeats drawings: a "new" one must be new
 rng = np.random.default_rng(0)
 rounds, earlier = [], []
 for k in range(int(sys.argv[2])):
