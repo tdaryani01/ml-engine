@@ -6,7 +6,7 @@ memory model carry over. One stream per arm and per starting seed, in order, one
 ``rounds.json`` is the list of drawings the test runs, in order: [{"seed": picture seed, "move": J, "move_seed": n, "group": label}]. ``group``, and the "least
 similar task" of the far arm, are kept by this script to run and score the test; neither the memory model nor the network can read them.
 
-Arms: blank (no slot), empty (a zero code), random (a new random code each round, the size of the memory's), far (the memory asked with the least similar task it
+Arms: blank (no slot), empty (a zero code), random (a new random code each round, as long and as strong as the memory's), far (the memory asked with the least similar task it
 has been fed), real (the memory asked with this round's task).
 
 The task is the pooled target the goal adapter gets; the end output is what the network draws at the end of the round."""
@@ -87,6 +87,7 @@ def main() -> int:
                     code = memory.read(max(fed, key=lambda q: float(((q - task) ** 2).sum())))
                 elif a.arm == "random":
                     code = noise.uniform(0.0, 1.0, d_code).astype(np.float32)
+                    code *= np.float32(np.linalg.norm(memory.read(task)) / np.linalg.norm(code))      # as strong as a real code, or it is a different test
                 else:
                     code = np.zeros(d_code, dtype=np.float32)
             actor.memory_code = code
