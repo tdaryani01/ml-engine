@@ -27,6 +27,7 @@ from examples.closed_loop_draw.goal import DrawGoal
 from src.closed_loop.memory import MemoryModel
 from utils.conv_dispatch import bootstrap_im2col_gemm_runtime
 
+EXACT_WIDTH, EXACT_SCALE = 4096, 1.0      # --memory-exact: distinct drawings must stay below the width (the window's list has about 2000); a moved drawing reads best here (error 0.27; 1024: 0.33)
 MEMORY_WIDTH, MEMORY_SCALE = 1024, 2.0      # measured on the actions of 210 blank rounds, see the PR: own recall 106/210, a drawing moved by one pixel finds its source 85/210
 CHANGES = dict(F.CHANGES, erase_on_full=False, move_on_full=True, adam_beta2=0.95)      # the move-don't-fade settings
 ARMS = ("blank", "empty", "random", "far", "real")
@@ -63,6 +64,11 @@ def put_reader(actor, saved: dict) -> None:
             getattr(actor.reader, n)[...] = saved[n]
 
 
+def make_memory(d_task: int, d_out: int, *, seed: int, exact: bool) -> MemoryModel:
+    width, scale = (EXACT_WIDTH, EXACT_SCALE) if exact else (MEMORY_WIDTH, MEMORY_SCALE)
+    return MemoryModel(d_task, d_out, width=width, scale=scale, seed=seed, exact=exact)
+
+
 def end_output(s) -> np.ndarray:
     c = s.train_command
     with s._evaluating():
@@ -78,6 +84,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--route", choices=("token", "weights"), default="token")
+    ap.add_argument("--memory-exact", action="store_true", help="the memory's write leaves earlier pairs exact (memory.py)")
     a = ap.parse_args()
     from examples.closed_loop_draw import memory_weights as MW
     weights = a.route == "weights"
@@ -100,7 +107,7 @@ def main() -> int:
         task = actor._target_features(s._goal(s.train_command))[0].astype(np.float64)
         d_code = int(spec["cfg"]["closed_loop"]["max_steps"]) * int(actor.action_dim)
         if memory is None:
-            memory = MemoryModel(task.size, d_code, width=MEMORY_WIDTH, scale=MEMORY_SCALE, seed=a.seed)
+            memory = make_memory(task.size, d_code, seed=a.seed, exact=a.memory_exact)
         if actor.reader is not None:
             if reader is not None:
                 put_reader(actor, reader)

@@ -60,3 +60,22 @@ def test_reader_gradient_matches_finite_differences():
     a.reader.W[...] = W0 - eps * d
     down = s.fit()
     print("slope measured", (up - down) / (2 * eps), "from the gradient", float(np.sum(g * d)))
+
+
+def test_exact_write_keeps_earlier_pairs_replaces_a_repeat_and_stops_when_full():
+    m = MemoryModel(5, 7, width=64, seed=0, exact=True)
+    rng = np.random.default_rng(1)
+    X, Y = rng.random((64, 5)) * 3, rng.random((64, 7))
+    for x, y in zip(X[:40], Y[:40]):
+        assert m.write(x, y)
+    np.testing.assert_allclose(np.stack([m.read(x) for x in X[:40]]), Y[:40], atol=1e-4)
+    new = rng.random(7)
+    assert m.write(X[3], new)
+    np.testing.assert_allclose(m.read(X[3]), new, atol=1e-4)
+    np.testing.assert_allclose(np.stack([m.read(x) for x in X[4:40]]), Y[4:40], atol=1e-4)
+    for x, y in zip(X[40:], Y[40:]):
+        m.write(x, y)
+    W = m.W.copy()
+    with pytest.warns(RuntimeWarning, match="full"):
+        assert m.write(rng.random(5), rng.random(7)) is False
+    assert m.refused == 1 and np.array_equal(W, m.W)

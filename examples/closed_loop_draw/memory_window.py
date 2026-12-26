@@ -17,7 +17,7 @@ import numpy as np
 
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
-from examples.closed_loop_draw import memory_weights as W
+from examples.closed_loop_draw import memory_weights as MW
 from src.closed_loop.memory import MemoryModel
 from utils.conv_dispatch import bootstrap_im2col_gemm_runtime
 
@@ -45,7 +45,7 @@ class Round:
         else:
             self.blank = s.fork()
             if code is not None:
-                W.start_from(s, self.blank, run.project.read(code))
+                MW.start_from(s, self.blank, run.project.read(code))
         self.fit = {arm: [float(self.s[arm].fit())] for arm in ARMS}
         self.canvas = {arm: np.array(self.s[arm].canvas(), copy=True) for arm in ARMS}
         self.k, self.t0 = 0, time.time()
@@ -78,7 +78,7 @@ class Runner:
         C, H, W = (int(x) for x in cl["canvas"])
         d_code = int(cl["max_steps"]) * (int(self.spec["cfg"]["mhsa"]["action_dim"]) + int(bool(cl.get("stroke_ink"))))
         pool = int(cl.get("target_pool", 7))
-        self.memory = MemoryModel(C * pool * pool, d_code, width=M.MEMORY_WIDTH, scale=M.MEMORY_SCALE, seed=SEED)
+        self.memory = M.make_memory(C * pool * pool, d_code, seed=SEED, exact=a.memory_exact)
         self.reader: dict | None = None
         self.n, self.hits, self.total = 0, {a_: 0 for a_ in ARMS}, 0
         saved = self.state / "memory.npz"
@@ -86,10 +86,12 @@ class Runner:
             z = np.load(saved)
             self.n, self.memory.writes = int(z["n"]), int(z["writes"])
             self.memory.W[...] = z["memory_W"]
+            if self.memory.exact:
+                self.memory.P[...], self.memory.S[...], self.memory.covered = z["memory_P"], z["memory_S"], int(z["covered"])
             if self.route == "token":
                 self.reader = {k: (int(z[k]) if k == "_t" else z[k]) for k in M.READER}
             else:
-                self.project = W.projection(d_code, z["project_W"].shape[0], seed=SEED + 1)
+                self.project = MW.projection(d_code, z["project_W"].shape[0], seed=SEED + 1)
                 self.project.W[...] = z["project_W"]
                 self.project.writes = int(z["writes"])
             kept = [line for line in (self.state / "trace.jsonl").read_text().splitlines() if json.loads(line)["round"] <= self.n]
@@ -119,9 +121,9 @@ class Runner:
             self.reader = M.get_reader(s.app.actor)
             steps = self.reader["_t"]
         else:
-            moved = W.change(rd.blank, s.fork())      # end minus blank, not end minus the start
+            moved = MW.change(rd.blank, s.fork())      # end minus blank, not end minus the start
             if self.project is None:
-                self.project = W.projection(self.d_code, moved.size, seed=SEED + 1)
+                self.project = MW.projection(self.d_code, moved.size, seed=SEED + 1)
             self.project.write(out, moved)
         self.n, self.total = rd.n, self.total + 1
         rec = dict(round=rd.n, group=rd.group, picture_seed=rd.picture_seed, secs=round(time.time() - rd.t0, 1), route=self.route, reader_steps=steps)
@@ -139,6 +141,8 @@ class Runner:
         if self.n % SAVE_EVERY == 0:
             tmp = self.state / "memory.tmp.npz"
             own = self.reader if self.route == "token" else dict(project_W=self.project.W)
+            if self.memory.exact:
+                own = dict(own, memory_P=self.memory.P, memory_S=self.memory.S, covered=self.memory.covered)
             np.savez(tmp, n=self.n, writes=self.memory.writes, memory_W=self.memory.W, **own)
             tmp.replace(self.state / "memory.npz")
         print(line, flush=True)
@@ -212,6 +216,7 @@ def main() -> int:
     ap.add_argument("--route", choices=("token", "weights"), default="token")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--count", type=int, default=0, help="headless: stop after this many rounds (0 = the whole list)")
+    ap.add_argument("--memory-exact", action="store_true", help="the memory's write leaves earlier pairs exact (memory.py)")
     a = ap.parse_args()
     bootstrap_im2col_gemm_runtime()
     run = Runner(a)
