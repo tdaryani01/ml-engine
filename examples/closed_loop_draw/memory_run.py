@@ -1,0 +1,111 @@
+"""The memory-token test on copies (no window): every round the network is rebuilt as the same blank copy; only its reader (W_read and its Adam state) and the
+memory model carry over. One stream per arm and per starting seed, in order, one JSON line per round.
+
+    python memory_run.py --session session.json --rounds rounds.json --arm ARM --seed S --out FILE
+
+``rounds.json`` is the list of drawings the test runs, in order: [{"seed": picture seed, "move": J, "move_seed": n, "group": label}]. ``group``, and the "least
+similar task" of the far arm, are kept by this script to run and score the test; neither the memory model nor the network can read them.
+
+Arms: blank (no slot), empty (a zero code), random (a new random code each round, the size of the memory's), far (the memory asked with the least similar task it
+has been fed), real (the memory asked with this round's task).
+
+The task is the pooled target the goal adapter gets; the end output is what the network draws at the end of the round."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from examples.closed_loop_draw import fresh_window as F
+from src.closed_loop.memory import MemoryModel
+from utils.conv_dispatch import bootstrap_im2col_gemm_runtime
+
+MEMORY_WIDTH, MEMORY_SCALE = 1024, 1.0      # measured on 400 end outputs, see the PR: own recall 200/210, a drawing moved by one pixel finds its source 163/200
+CHANGES = dict(F.CHANGES, erase_on_full=False, move_on_full=True, adam_beta2=0.95)      # the move-don't-fade settings
+ARMS = ("blank", "empty", "random", "far", "real")
+READER = ("W", "_mW", "_vW", "_t")
+
+
+def drawing(seed: int, move: float = 0.0, move_seed: int = 0) -> np.ndarray:
+    """``fresh_window.drawing``; with ``move`` > 0 every point of it is moved by move x a normal draw (as the fork's near.py)."""
+    if not move:
+        return F.drawing(seed, 28, 28, 1)
+    H = W = 28
+    rng, jr = np.random.default_rng(seed), np.random.default_rng(move_seed)
+    yy, xx = np.mgrid[0:H, 0:W]
+    img = np.zeros((H, W), dtype=np.float32)
+    for _ in range(int(rng.integers(1, 4))):
+        pts = rng.uniform(3, [H - 3, W - 3], size=(int(rng.integers(2, 4)), 2))
+        pts = np.clip(pts + move * jr.standard_normal(pts.shape), 2, 25)
+        for a, b in zip(pts[:-1], pts[1:]):
+            d = b - a
+            t = np.clip(((yy - a[0]) * d[0] + (xx - a[1]) * d[1]) / max(float(d @ d), 1e-6), 0.0, 1.0)
+            img = np.maximum(img, np.clip(1.6 - np.hypot(yy - (a[0] + t * d[0]), xx - (a[1] + t * d[1])), 0.0, 1.0).astype(np.float32))
+    return img[None, None]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--rounds", required=True)
+    ap.add_argument("--arm", required=True, choices=ARMS)
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    bootstrap_im2col_gemm_runtime()
+    spec = json.loads(Path(a.session).read_text())
+    changes = dict(CHANGES, memory_tokens=0 if a.arm == "blank" else 1)
+    memory: MemoryModel | None = None
+    fed: list[np.ndarray] = []      # for the far arm's question only; this script's, not the memory's
+    reader: dict | None = None
+    noise = np.random.default_rng(a.seed)
+    out = Path(a.out)
+    out.write_text("")
+    for k, r in enumerate(json.loads(Path(a.rounds).read_text()), 1):
+        target = drawing(r["seed"], r.get("move", 0.0), r.get("move_seed", 0))
+        s = F.make_session(spec, changes, a.seed, target)      # the same blank copy every round
+        actor = s.app.actor
+        task = actor._target_features(s._goal(s.train_command))[0].astype(np.float64)
+        d_code = int(target.size)
+        if memory is None:
+            memory = MemoryModel(task.size, d_code, width=MEMORY_WIDTH, scale=MEMORY_SCALE, seed=a.seed)
+        if actor.reader is not None:
+            if reader is not None:
+                for n in READER:
+                    v = reader[n]
+                    if n == "_t":
+                        actor.reader._t = v
+                    else:
+                        getattr(actor.reader, n)[...] = v
+            code = None
+            if memory.writes:      # nothing remembered yet: no token
+                if a.arm == "real":
+                    code = memory.read(task)
+                elif a.arm == "far":
+                    code = memory.read(max(fed, key=lambda q: float(((q - task) ** 2).sum())))
+                elif a.arm == "random":
+                    code = noise.uniform(0.0, 1.0, d_code).astype(np.float32)
+                else:
+                    code = np.zeros(d_code, dtype=np.float32)
+            actor.memory_code = code
+        fits = [float(s.fit()) / F.TARGET]
+        while fits[-1] > 1.0 and len(fits) <= F.BOUNDARIES:
+            s.train(F.STEPS)
+            fits.append(float(s.fit()) / F.TARGET)
+        memory.write(task, np.asarray(s.canvas(), dtype=np.float32)[0])
+        fed.append(task)
+        line = dict(k=k, arm=a.arm, seed=a.seed, group=r.get("group"), picture_seed=r["seed"], move=r.get("move", 0.0),
+                    reached_at=next((i for i, v in enumerate(fits) if v <= 1.0), None), fits=fits)
+        if actor.reader is not None:
+            reader = {n: (actor.reader._t if n == "_t" else np.array(getattr(actor.reader, n), copy=True)) for n in READER}
+            line.update(reader_steps=reader["_t"], reader_size=float(np.linalg.norm(reader["W"])))
+        with out.open("a") as f:
+            f.write(json.dumps(line) + "\n")
+        s.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

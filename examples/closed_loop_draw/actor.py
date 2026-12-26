@@ -52,10 +52,29 @@ class DrawActor:
         # Bound by reset(); the interleaver grammar is seq_len(t) = 2 * t.
         self._max_steps = 0
         self._B = 0
+        # Memory reader (off unless add_reader): the code of the current round's memory, and the network's own projection of it into token(s)
+        # in front of the sequence. Both outlive _clear(); the code is None until something is remembered, and then no token is packed.
+        self.reader: LinearAdapter | None = None
+        self.memory_tokens = 0
+        self.memory_code: np.ndarray | None = None
         # Optional blob writer (wired by assemble.py; keeps the protocol free of
         # app-layer config).
         self.checkpoint_fn: Callable[[int, float], bytes] | None = checkpoint_fn
         self._clear()
+
+    def add_reader(self, d_code: int, tokens: int) -> None:
+        """M = code @ W_read, ``tokens`` tokens of width d_model. W_read starts at zero and has no bias."""
+        self.memory_tokens = int(tokens)
+        self.reader = LinearAdapter(int(d_code), self.memory_tokens * self.mhsa.d_model)
+        self.reader.W.fill(0.0)
+        self.max_seq_len = int(self.mhsa.max_seq_len)
+
+    def _slot(self) -> int:
+        """Memory tokens in the sequence now."""
+        return self.memory_tokens if self.reader is not None and self.memory_code is not None else 0
+
+    def _code_batch(self) -> np.ndarray:
+        return np.repeat(np.asarray(self.memory_code, dtype=np.float32).reshape(1, -1), self._B, axis=0)
 
     # -- cache lifecycle ---------------------------------------------------
 
@@ -71,6 +90,8 @@ class DrawActor:
         self._actions: list[np.ndarray] = []
         self._dA_emb_pending: list[np.ndarray | None] = []
         self._dG_acc: np.ndarray | None = None
+        self._dM_acc: np.ndarray | None = None
+        self._M: np.ndarray | None = None
         self._mhsa_acc: dict[str, Any] | None = None
 
     # -- Actor protocol ----------------------------------------------------
@@ -83,6 +104,8 @@ class DrawActor:
         self.conditioning.zero_grad()
         if self.goal_adapter is not None:
             self.goal_adapter.zero_grad()
+        if self.reader is not None:
+            self.reader.zero_grad()
 
     def _target_features(self, goal: Any) -> np.ndarray | None:
         """The goal's target image, average-pooled to (B, C*pool*pool); None when the goal has no target."""
@@ -116,6 +139,8 @@ class DrawActor:
         if self._goal_feat is not None:
             self._goal = self._goal + self.goal_adapter.forward(self._goal_feat)
         self._dA_emb_pending = [None] * max(0, self._max_steps - 1)
+        if self._slot():
+            self._M = self.reader.forward(self._code_batch()).reshape(self._B, self.memory_tokens, -1)
 
     def act(self, obs: np.ndarray) -> np.ndarray:
         """Encoder → adapter → interleave → MHSA predict (one stroke)."""
@@ -125,6 +150,8 @@ class DrawActor:
         self._states_S.append(np.array(S, copy=True))
 
         X = self.interleaver.build(self._goal, self._states_S, self._action_embs)
+        if self._M is not None:      # in front, after the interleaver has numbered its own places: they do not shift
+            X = np.ascontiguousarray(np.concatenate([self._M, X], axis=1), dtype=np.float32)
         self._Xs.append(X)
         A = np.ascontiguousarray(self.mhsa.predict(X), dtype=np.float32)
         self._actions.append(A)
@@ -150,6 +177,10 @@ class DrawActor:
         )
         self._accumulate_mhsa(self._mhsa_acc, dw, db, m_samples=self._B)
 
+        if self._M is not None:
+            dM = np.array(dX[:, : self.memory_tokens, :], dtype=np.float32)
+            self._dM_acc = dM if self._dM_acc is None else self._dM_acc + dM
+            dX = dX[:, self.memory_tokens :, :]
         dG, d_states, d_act_embs = self.interleaver.split_dX(dX, t)
         self._dG_acc += dG
 
@@ -180,6 +211,10 @@ class DrawActor:
             if self._goal_feat is not None:
                 self.goal_adapter.forward(self._goal_feat)
                 self.goal_adapter.backward(self._dG_acc)
+        if self._dM_acc is not None:
+            self.reader.forward(self._code_batch())
+            self.reader.backward(self._dM_acc.reshape(self._B, -1))
+            self.reader._db.fill(0.0)
 
     def apply_updates(self, lr: float) -> None:
         """One optimizer step over every actor parameter. The parts' gradient statistics (src/grad_stats.py) are one observation of this step, not one per part."""
@@ -193,6 +228,8 @@ class DrawActor:
         if self.goal_adapter is not None:
             self.goal_adapter.apply_pending(lr)
         self.adapter.apply_pending(lr)
+        if self._M is not None:
+            self.reader.apply_pending(lr)
         self.action_embed.apply_pending(lr)
         self.encoder.apply_pending(lr)
         acc = self._mhsa_acc or self._new_mhsa_grad_acc()
@@ -207,7 +244,7 @@ class DrawActor:
 
     def seq_len(self, t: int) -> int:
         """Policy token-grammar length when predicting the action at step t."""
-        return int(self.interleaver.seq_len(t))
+        return int(self.interleaver.seq_len(t)) + self._slot()
 
     def checkpoint(self, version: int, val_loss: float) -> bytes:
         """Serialize actor weights + config (delegates to the app-layer writer)."""
