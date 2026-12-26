@@ -9,6 +9,9 @@ similar task" of the far arm, are kept by this script to run and score the test;
 Arms: blank (no slot), empty (a zero code), random (a new random code each round, as long and as strong as the memory's), far (the memory asked with the least similar task it
 has been fed), real (the memory asked with this round's task).
 
+With ``--route weights`` no arm has a token: the code goes through the network's own projection into starting weights (memory_weights.py), and the arms are
+blank, random, far and real (a code of zero would be blank).
+
 The task is the pooled target the goal adapter gets. The end output is what the network itself puts out at the end of the round: the actions of one pass without
 dropout or update (the pass the fit is read from), flattened; not what the environment renders from them."""
 from __future__ import annotations
@@ -74,10 +77,16 @@ def main() -> int:
     ap.add_argument("--arm", required=True, choices=ARMS)
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--route", choices=("token", "weights"), default="token")
     a = ap.parse_args()
+    from examples.closed_loop_draw import memory_weights as MW
+    weights = a.route == "weights"
+    if weights and a.arm == "empty":
+        ap.error("the weights route has no empty arm")
+    project = None
     bootstrap_im2col_gemm_runtime()
     spec = json.loads(Path(a.session).read_text())
-    changes = dict(CHANGES, memory_tokens=0 if a.arm == "blank" else 1)
+    changes = dict(CHANGES, memory_tokens=0 if a.arm == "blank" or weights else 1)
     memory: MemoryModel | None = None
     fed: list[np.ndarray] = []      # for the far arm's question only; this script's, not the memory's
     reader: dict | None = None
@@ -107,11 +116,29 @@ def main() -> int:
                 else:
                     code = np.zeros(d_code, dtype=np.float32)
             actor.memory_code = code
+        if weights:
+            blank = s.fork()
+            code = None
+            if a.arm != "blank" and memory.writes:
+                if a.arm == "real":
+                    code = memory.read(task)
+                elif a.arm == "far":
+                    code = memory.read(max(fed, key=lambda q: float(((q - task) ** 2).sum())))
+                else:
+                    code = noise.uniform(-1.0, 1.0, d_code).astype(np.float32)
+                    code *= np.float32(np.linalg.norm(memory.read(task)) / np.linalg.norm(code))
+                MW.start_from(s, blank, project.read(code))
         fits = [float(s.fit()) / F.TARGET]
         while fits[-1] > 1.0 and len(fits) <= F.BOUNDARIES:
             s.train(F.STEPS)
             fits.append(float(s.fit()) / F.TARGET)
-        memory.write(task, end_output(s))
+        out_now = end_output(s)
+        memory.write(task, out_now)
+        if weights and a.arm != "blank":
+            moved = MW.change(blank, s.fork())
+            if project is None:
+                project = MW.projection(d_code, moved.size, seed=a.seed + 1)
+            project.write(out_now, moved)
         fed.append(task)
         line = dict(k=k, arm=a.arm, seed=a.seed, group=r.get("group"), picture_seed=r["seed"], move=r.get("move", 0.0),
                     reached_at=next((i for i, v in enumerate(fits) if v <= 1.0), None), fits=fits)
