@@ -37,6 +37,7 @@ class Talk:
         self._load()
         self.word: str | None = None
         self.waiting = False
+        self.started = self.teaching = False
         self.steps = None
         self.canvas = self.teacher = None
 
@@ -106,6 +107,7 @@ class Talk:
         self.teacher = self._render(tokens)
         self.steps = self.system.token_steps(label, tokens, code)
         self.t0 = time.time()
+        self.started = False      # no curve of this round yet
 
     def _render(self, tokens) -> np.ndarray:
         """The teacher's numbers drawn for the person watching only; the network never sees it."""
@@ -140,7 +142,7 @@ class Talk:
             return False
         try:
             curve, self.canvas = next(self.steps)
-            self.curve = curve
+            self.curve, self.started = curve, True
             k = len(curve) - 1
             if k == 0:
                 self.say("System", f"Start: {curve[0]:.3f} away from the teacher's numbers (0 = exactly the same).")
@@ -173,7 +175,8 @@ def window(talk: Talk, lines: list, log) -> None:
     right.pack(side="right", fill="both", expand=True, padx=6, pady=6)
     bar = tk.Frame(left)      # packed first, at the bottom: the chat can never push it off the window
     bar.pack(side="bottom", fill="x", pady=(8, 0))
-    tk.Label(bar, text="Type here and press Enter:", font=("TkDefaultFont", 12, "bold"), anchor="w").pack(side="top", fill="x")
+    status = tk.Label(bar, font=("TkDefaultFont", 12, "bold"), anchor="w", justify="left", padx=8, pady=6, wraplength=540)      # what it is doing, and whether he can type
+    status.pack(side="top", fill="x", pady=(0, 6))
     button = tk.Button(bar, text="Send", font=("TkDefaultFont", 12))
     button.pack(side="right", padx=(6, 0))
     entry = tk.Entry(bar, font=("TkDefaultFont", 14), bg="#fffbe6", relief="solid", borderwidth=2)
@@ -206,19 +209,43 @@ def window(talk: Talk, lines: list, log) -> None:
         ims[1].set_data(np.clip(talk.teacher, 0, 1) if talk.teacher is not None else blank)
         view.draw()
 
+    def state(text: str, colour: str, *, typing: bool, press: str | None) -> None:
+        """``press``: the button's word, or None when there is nothing to press."""
+        status.configure(text=text, bg=colour)
+        was = str(entry.cget("state"))
+        entry.configure(state="normal" if typing else "disabled", disabledbackground="#d9d9d9")
+        button.configure(text=press or "Send", state="normal" if press else "disabled")
+        if typing and was == "disabled":
+            entry.focus_set()
+
+    def refresh() -> None:
+        if talk.waiting:
+            state(f"WAITING for the teacher to answer \"what is {talk.word}?\"  Typing is off. Press Stop to give up.", "#ffd59e", typing=False, press="Stop")
+        elif talk.steps is not None:
+            k = max(len(getattr(talk, "curve", [])) - 1, 0) if talk.started else 0
+            state(f"PROCESSING: {'learning' if talk.teaching else 'drawing'} \"{talk.word}\", boundary {k} of up to {F.BOUNDARIES}.  Please wait, typing is off.", "#a9d4ff", typing=False, press=None)
+        else:
+            state("READY. Type a request below and press Enter.", "#bfe8b0", typing=True, press="Send")
+
     def send(_=None) -> None:
+        if talk.waiting:
+            talk.heard("stop"); show(); refresh()
+            return
         text = entry.get().strip()
-        if text:
-            entry.delete(0, "end")
-            talk.heard(text); show()
+        if not text or talk.steps is not None:
+            return
+        entry.delete(0, "end")
+        state("PROCESSING...  Please wait, typing is off.", "#a9d4ff", typing=False, press=None)
+        root.update_idletasks()      # on screen before the work starts
+        talk.heard(text); show(); refresh()
 
     def tick() -> None:
         try:
             if talk.tick():
-                show()
+                show(); refresh()
         except Exception as e:      # said on screen, not lost: the window stays up
             talk.steps, talk.waiting = None, False
-            talk.say("System", f"Something broke: {type(e).__name__}: {e}"); show()
+            talk.say("System", f"Something broke: {type(e).__name__}: {e}"); show(); refresh()
             raise
         finally:
             root.after(20 if talk.steps is not None else 500, tick)
@@ -228,6 +255,7 @@ def window(talk: Talk, lines: list, log) -> None:
     button.configure(command=send)
     root.after(200, entry.focus_force)
     show()
+    refresh()
     root.after(300, tick)
     root.mainloop()
 
