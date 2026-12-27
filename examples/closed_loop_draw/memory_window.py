@@ -70,6 +70,7 @@ class Runner:
     def __init__(self, a: argparse.Namespace) -> None:
         self.route = a.route
         self.project_exact = a.projection_exact
+        self.project_scale = a.projection_scale      # not in the saved state: a resume must pass the same value
         self.project: MemoryModel | None = None
         self.spec = json.loads(Path(a.session).read_text())
         self.rounds = json.loads(Path(a.rounds).read_text())
@@ -92,7 +93,7 @@ class Runner:
             if self.route == "token":
                 self.reader = {k: (int(z[k]) if k == "_t" else z[k]) for k in M.READER}
             else:
-                self.project = MW.projection(d_code, z["project_W"].shape[0], seed=SEED + 1, exact=self.project_exact)
+                self.project = MW.projection(d_code, z["project_W"].shape[0], seed=SEED + 1, exact=self.project_exact, scale=self.project_scale)
                 self.project.W[...] = z["project_W"]
                 if self.project_exact:
                     self.project.P[...], self.project.S[...], self.project.covered = z["project_P"], z["project_S"], int(z["project_covered"])
@@ -126,7 +127,7 @@ class Runner:
         else:
             moved = MW.change(rd.blank, s.fork())      # end minus blank, not end minus the start
             if self.project is None:
-                self.project = MW.projection(self.d_code, moved.size, seed=SEED + 1, exact=self.project_exact)
+                self.project = MW.projection(self.d_code, moved.size, seed=SEED + 1, exact=self.project_exact, scale=self.project_scale)
             self.project.write(out, moved)
         self.n, self.total = rd.n, self.total + 1
         rec = dict(round=rd.n, group=rd.group, picture_seed=rd.picture_seed, secs=round(time.time() - rd.t0, 1), route=self.route, reader_steps=steps)
@@ -225,6 +226,7 @@ def main() -> int:
     ap.add_argument("--count", type=int, default=0, help="headless: stop after this many rounds (0 = the whole list)")
     ap.add_argument("--memory-exact", action="store_true", help="the memory's write leaves earlier pairs exact (memory.py)")
     ap.add_argument("--projection-exact", action="store_true", help="the code-to-weights step writes exactly too (memory_weights.py)")
+    ap.add_argument("--projection-scale", type=float, default=MW.SCALE, help="how alike two codes must be to count as the same memory in the code-to-weights step; smaller is looser")
     a = ap.parse_args()
     bootstrap_im2col_gemm_runtime()
     run = Runner(a)
