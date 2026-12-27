@@ -59,6 +59,7 @@ class NameMemory:
 
     def __init__(self, size: int, *, width: int, scale: float, d_key: int, seed: int = 0) -> None:
         self.d_key = int(d_key)
+        self.d_key = int(d_key)
         self.tokens = MemoryModel(d_key, size, width=width, scale=scale, seed=seed, exact=True)
         self.result = MemoryModel(d_key, size, width=width, scale=scale, seed=seed, exact=True)
 

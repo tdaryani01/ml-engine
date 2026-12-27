@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from examples.closed_loop_draw.say_codec import encode
+
 
 class StoreSource:
     """Tokens already held in a JSON file {word: [numbers]}."""
@@ -27,3 +29,17 @@ class FileDropSource:
             return None
         d = json.loads(p.read_text())
         return d.get("tokens") if isinstance(d, dict) else None
+
+
+class SaySource:
+    """``<folder>/<name>.json`` = {"say": "..."} following say_format.md; the words are turned into numbers here, outside the system."""
+
+    def __init__(self, folder: str | Path) -> None:
+        self.folder = Path(folder)
+
+    def __call__(self, name: str):
+        p = self.folder / f"{name}.json"
+        if not p.exists():
+            return None
+        d = json.loads(p.read_text())
+        return encode(d["say"]) if isinstance(d, dict) and d.get("say") is not None else None

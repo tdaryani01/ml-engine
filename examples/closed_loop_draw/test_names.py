@@ -44,3 +44,14 @@ def test_only_draw_requests_become_names():
     assert read_name("draw a circle") == "circle" and read_name("Please draw me the Big  Circle!") == "big circle" and read_name("draw square please") == "square"
     for bad in ("circle", "what is a circle?", "draw", "draw ../x", "draw a circle and then a square, please, and also tell me about it at great length"):
         assert read_name(bad) is None, bad
+
+
+def test_words_to_numbers_and_back():
+    import numpy as np, pytest
+    from examples.closed_loop_draw.say_codec import decode, encode
+    for t in ("draw a circle", "i am your kid, still learning", "x" * 35, "yes!"):
+        y = encode(t)
+        assert y.shape == (70,) and np.abs(y).max() <= 0.9001 and decode(y) == t and decode(y + 0.14) == t
+    for bad in ("", "x" * 36, "a ~ b"):
+        with pytest.raises(ValueError):
+            encode(bad)
