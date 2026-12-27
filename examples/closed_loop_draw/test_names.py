@@ -1,0 +1,39 @@
+import numpy as np
+import pytest
+
+from examples.closed_loop_draw.env import require_scorable
+from examples.closed_loop_draw.goal import DrawGoal, TokenGoal
+from src.closed_loop.names import Labels, NameMemory, Plug
+
+
+def test_plug_passes_good_tokens_and_treats_bad_ones_as_unknown():
+    for answer, good in (([0.5] * 4, True), (None, False), ([0.5] * 3, False), ([2.0] * 4, False), ([float("nan")] * 4, False), ("circle", False)):
+        assert (Plug(lambda w: answer, 4).ask("x") is not None) == good, answer
+
+
+def test_names_are_exact_reteaching_replaces_only_itself_and_tokens_are_kept_apart(tmp_path):
+    labels = Labels(tmp_path / "labels.json")
+    m = NameMemory(10, width=256, scale=1.0, d_key=16)
+    rng = np.random.default_rng(0)
+    T, R = rng.uniform(-1, 1, (20, 10)), rng.uniform(-1, 1, (20, 10))
+    for i in range(20):
+        assert not m.taught(labels.label(f"w{i}"))
+        m.write(labels.label(f"w{i}"), T[i], R[i])
+    assert not m.taught(labels.label("never"))
+    new = rng.uniform(-1, 1, 10)
+    m.write(labels.label("w3"), new, R[3])
+    for i in range(20):
+        tokens, result = m.read(labels.label(f"w{i}"))
+        np.testing.assert_allclose(tokens, new if i == 3 else T[i], atol=1e-4)
+        np.testing.assert_allclose(result, R[i], atol=1e-4)
+    assert Labels(tmp_path / "labels.json").words == labels.words
+
+
+def test_nothing_to_score_is_refused():
+    ids = np.zeros(1, dtype=np.int64)
+    for goal in (None, DrawGoal(ids, None)):
+        with pytest.raises(ValueError, match="nothing to score"):
+            require_scorable(goal)
+    require_scorable(DrawGoal(ids, np.zeros((1, 1, 4, 4))))
+    require_scorable(TokenGoal(ids, np.zeros((1, 2, 5))))
+    require_scorable(np.zeros((1, 1, 4, 4)))

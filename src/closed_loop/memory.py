@@ -64,6 +64,13 @@ class MemoryModel:
         self.writes += 1
         return True
 
+    def covers(self, task: np.ndarray) -> bool:
+        """Exact memory only: was this task written? Its key then lies wholly in the covered directions (no list of tasks is kept)."""
+        if not self.exact:
+            raise ValueError("covers() needs exact=True")
+        h = self._key(task)
+        return bool(self.writes) and float(h @ (self.P @ h)) <= COVERED * float(h @ h)
+
     def write(self, task: np.ndarray, output: np.ndarray) -> bool | None:
         h = self._key(task)
         n = float(h @ h)
