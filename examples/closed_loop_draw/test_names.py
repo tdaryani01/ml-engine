@@ -55,3 +55,25 @@ def test_words_to_numbers_and_back():
     for bad in ("", "x" * 36, "a ~ b"):
         with pytest.raises(ValueError):
             encode(bad)
+
+
+def test_say_has_its_own_network_and_memories():
+    import numpy as np
+    from examples.closed_loop_draw.say_codec import decode, encode
+    from examples.closed_loop_draw.speech import Speech
+    sp = Speech(70, 28)
+    def round_(label, tokens, code):
+        steps = sp.token_steps(label, tokens, code)
+        outs = []
+        while True:
+            try:
+                outs.append(next(steps)[1])
+            except StopIteration as done:
+                return outs[0], done.value
+    for label, text in ((0, "i am a child who is learning"), (1, "draw a circle")):
+        _, (net, out, _) = round_(label, encode(text), None)
+        assert decode(out) == text
+        sp.store(label, encode(text), net, out)
+    tokens, code = sp.names.read(0)
+    _, (_, out, _) = round_(0, tokens, code)
+    assert decode(out) == "i am a child who is learning"

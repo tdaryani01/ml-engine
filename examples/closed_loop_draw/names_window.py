@@ -7,7 +7,7 @@ so it can ask itself for a drawing. Only what a person typed is ever answered: w
 The source is the file drop in ``<state>/drop``: the window writes ``<name>.question.txt``; whoever answers writes ``<name>.json`` ({"tokens": [...]}) a sentence is answered with {"say": "..."} instead, or either with {"dont_know": true}."""
 from __future__ import annotations
 
-import argparse, copy, json, os, re, shutil, time
+import argparse, json, os, re, shutil, time
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +17,8 @@ from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
 from examples.closed_loop_draw.say_codec import decode
-from src.closed_loop.names import NameMemory, Plug
+from examples.closed_loop_draw.speech import Speech
+from src.closed_loop.names import Plug
 
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
 REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?([a-z0-9][a-z0-9 \-]{0,39}?)\s*(?:please)?\s*[.!?]*\s*$", re.I)
@@ -39,13 +40,11 @@ class Talk:
         shutil.copy(Path(__file__).with_name("say_format.md"), self.drop / "SAY.md")
         self.system = System(spec, state, gap, name_width=WIDTH)
         self.plug = Plug(FileDropSource(self.drop), self.system.n_tok)
-        # what is said has its own memories of the same kind, so teaching a reply cannot move a name
-        self.speech = copy.copy(self.system)
-        self.speech.names = NameMemory(self.system.n_tok, width=WIDTH, scale=M.EXACT_SCALE, d_key=self.system.names.d_key)
-        self.speech.project = None
+        self.speech = Speech(self.system.n_tok, gap)      # words have their own network and memories; nothing is drawn for them
+        self.saying = self.taught_words = ""      # what it would say now, and the teacher's words (for the person only)
         self.say_plug = Plug(SaySource(self.drop), self.system.n_tok)
         self._load(self.system, "names")
-        self._load(self.speech, "say")
+        self._load(self.speech, "reply")
         self.kind, self.ask_name = "draw", ""
         self.word: str | None = None
         self.waiting = False
@@ -119,6 +118,7 @@ class Talk:
     def _answer(self, sentence: str) -> None:
         self.kind, self.word = "say", sentence
         self.teacher, self.canvas = None, None
+        self.saying = self.taught_words = ""
         label = self.system.labels.label("say:" + sentence)
         self.ask_name = f"say-{label}"
         kept = self.speech.names.read(label)
@@ -138,8 +138,9 @@ class Talk:
     def _begin(self, label: int, tokens, code, *, taught: bool) -> None:
         self.label, self.tokens, self.teaching = label, tokens, taught
         self.teacher = self._render(tokens) if self.kind == "draw" else None
-        self.mine = self.system if self.kind == "draw" else self.speech
-        self.steps = self.mine.token_steps(label, tokens, code)
+        if self.kind == "say":
+            self.taught_words = decode(tokens)
+        self.steps = (self.system if self.kind == "draw" else self.speech).token_steps(label, tokens, code)
         self.t0 = time.time()
         self.started = False      # no curve of this round yet
 
@@ -180,23 +181,34 @@ class Talk:
         if self.steps is None:
             return False
         try:
-            curve, self.canvas = next(self.steps)
+            curve, seen = next(self.steps)
             self.curve, self.started = curve, True
+            if self.kind == "draw":
+                self.canvas = seen
+            else:
+                self.saying = decode(seen)
             k = len(curve) - 1
             if k == 0:
                 self.say("System", f"Start: {curve[0]:.3f} away from the teacher's numbers (0 = exactly the same).")
+                if self.kind == "say":
+                    self.say("System", f"From memory alone, before practice, I would say: {self.saying}" if not self.teaching else f"Before learning I would say: {self.saying}")
             elif k % 10 == 0:
-                self.say("System", f"  boundary {k}: {curve[-1]:.4f} away.")
+                self.say("System", f"  boundary {k}: {curve[-1]:.4f} away." + (f"  I would say: {self.saying}" if self.kind == "say" else ""))
         except StopIteration as done:
-            s, blank, out, curve, _, _ = done.value
-            self.mine.names.write(self.label, self.tokens, out)      # latest replaces; nothing is chosen by how the round went
-            self.mine.store_weights(s, blank, out)
-            s.close()
             self.steps = None
-            self._save(self.mine, "names" if self.kind == "draw" else "say")
+            if self.kind == "draw":
+                s, blank, out, curve, _, _ = done.value
+                self.system.names.write(self.label, self.tokens, out)      # latest replaces; nothing is chosen by how the round went
+                self.system.store_weights(s, blank, out)
+                s.close()
+                self._save(self.system, "names")
+            else:
+                net, out, curve = done.value
+                self.speech.store(self.label, self.tokens, net, out)
+                self._save(self.speech, "reply")
             self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
             if self.kind == "say":
-                words = decode(out)      # the system's own output, never the teacher's
+                words = self.saying = decode(out)      # the system's own output, never the teacher's
                 self.say("System says", words)
                 name = read_name(words)
                 if name is not None:
@@ -232,6 +244,8 @@ def window(talk: Talk, lines: list, log) -> None:
     chat.bind("<ButtonRelease-1>", lambda _: entry.focus_set())
     names = tk.StringVar()
     tk.Label(right, textvariable=names, wraplength=520, justify="left", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+    words = tk.Label(right, wraplength=540, justify="left", anchor="w", font=("TkDefaultFont", 14))
+    words.pack(anchor="w", fill="x", pady=(6, 0))
     fig = Figure(figsize=(5.6, 3.2), dpi=100)
     ims = []
     for i, title in enumerate(("What the network draws now", "The teacher's (only for you)")):
@@ -250,6 +264,7 @@ def window(talk: Talk, lines: list, log) -> None:
         shown[0] = len(lines)
         chat.configure(state="disabled"); chat.see("end")
         names.set("Names taught: " + (", ".join(talk.taught()) or "none yet"))
+        words.configure(text=f"It would say now:  {talk.saying}\nTeacher (only for you):  {talk.taught_words}" if talk.taught_words else "")
         blank = np.zeros((28, 28))
         ims[0].set_data(np.clip(talk.canvas, 0, 1) if talk.canvas is not None else blank)
         ims[1].set_data(np.clip(talk.teacher, 0, 1) if talk.teacher is not None else blank)
@@ -295,7 +310,7 @@ def window(talk: Talk, lines: list, log) -> None:
             talk.say("System", f"Something broke: {type(e).__name__}: {e}"); show(); refresh()
             raise
         finally:
-            root.after(20 if talk.steps is not None else 500, tick)
+            root.after((20 if talk.kind == "draw" else 80) if talk.steps is not None else 500, tick)      # words learn in a moment: paced so they can be watched
 
     entry.bind("<Return>", send)
     entry.bind("<KP_Enter>", send)
