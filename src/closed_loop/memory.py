@@ -56,7 +56,11 @@ class MemoryModel:
         else:      # a task written before: its own dual direction, so only its pair changes
             d = self.S @ h
             d /= float(h @ d)
-        self.W += np.outer(np.asarray(output, dtype=np.float64).reshape(-1) - self.W @ h, d)
+        kind = self.W.dtype      # a large float32 matrix stays float32: no float64 copy of it, and the update goes a block of rows at a time
+        e = np.asarray(output, dtype=kind).reshape(-1) - self.W @ h.astype(kind)
+        d = d.astype(kind)
+        for a in range(0, len(e), 4096):
+            self.W[a:a + 4096] += np.outer(e[a:a + 4096], d)
         self.writes += 1
         return True
 

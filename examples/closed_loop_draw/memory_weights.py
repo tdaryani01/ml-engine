@@ -54,5 +54,9 @@ def start_from(session, blank, flat: np.ndarray) -> None:
     session.restore(f)
 
 
-def projection(d_code: int, size: int, *, seed: int) -> MemoryModel:
-    return MemoryModel(d_code, size, width=WIDTH, scale=SCALE, seed=seed, dtype=np.float32)
+EXACT_WIDTH = 4096      # about 1.4 GB of float32 for 86,837 numbers per change, plus two 4096 x 4096 matrices
+
+
+def projection(d_code: int, size: int, *, seed: int, exact: bool = False) -> MemoryModel:
+    """``exact``: the second step writes like the exact memory (memory.py), so later rounds do not wear away earlier ones; EXACT_WIDTH distinct codes at most."""
+    return MemoryModel(d_code, size, width=EXACT_WIDTH if exact else WIDTH, scale=SCALE, seed=seed, dtype=np.float32, exact=exact)

@@ -69,6 +69,7 @@ class Round:
 class Runner:
     def __init__(self, a: argparse.Namespace) -> None:
         self.route = a.route
+        self.project_exact = a.projection_exact
         self.project: MemoryModel | None = None
         self.spec = json.loads(Path(a.session).read_text())
         self.rounds = json.loads(Path(a.rounds).read_text())
@@ -91,8 +92,10 @@ class Runner:
             if self.route == "token":
                 self.reader = {k: (int(z[k]) if k == "_t" else z[k]) for k in M.READER}
             else:
-                self.project = MW.projection(d_code, z["project_W"].shape[0], seed=SEED + 1)
+                self.project = MW.projection(d_code, z["project_W"].shape[0], seed=SEED + 1, exact=self.project_exact)
                 self.project.W[...] = z["project_W"]
+                if self.project_exact:
+                    self.project.P[...], self.project.S[...], self.project.covered = z["project_P"], z["project_S"], int(z["project_covered"])
                 self.project.writes = int(z["writes"])
             kept = [line for line in (self.state / "trace.jsonl").read_text().splitlines() if json.loads(line)["round"] <= self.n]
             (self.state / "trace.jsonl").write_text("".join(x + "\n" for x in kept))      # the rounds after the save are run again
@@ -123,7 +126,7 @@ class Runner:
         else:
             moved = MW.change(rd.blank, s.fork())      # end minus blank, not end minus the start
             if self.project is None:
-                self.project = MW.projection(self.d_code, moved.size, seed=SEED + 1)
+                self.project = MW.projection(self.d_code, moved.size, seed=SEED + 1, exact=self.project_exact)
             self.project.write(out, moved)
         self.n, self.total = rd.n, self.total + 1
         rec = dict(round=rd.n, group=rd.group, picture_seed=rd.picture_seed, secs=round(time.time() - rd.t0, 1), route=self.route, reader_steps=steps)
@@ -143,6 +146,8 @@ class Runner:
             own = self.reader if self.route == "token" else dict(project_W=self.project.W)
             if self.memory.exact:
                 own = dict(own, memory_P=self.memory.P, memory_S=self.memory.S, covered=self.memory.covered)
+            if self.project_exact:
+                own = dict(own, project_P=self.project.P, project_S=self.project.S, project_covered=self.project.covered)
             np.savez(tmp, n=self.n, writes=self.memory.writes, memory_W=self.memory.W, **own)
             tmp.replace(self.state / "memory.npz")
         print(line, flush=True)
@@ -163,6 +168,7 @@ def window(run: Runner) -> None:
     root = tk.Tk()
     what = "STARTS from weights out of memory" if run.route == "weights" else "reads memory as a token"
     recall = ", NEW RECALL" if run.memory.exact else ""
+    recall += " IN BOTH STEPS" if run.project_exact else ""
     root.title(f"MEMORY{recall}: middle {what}, right starts blank. Left target")
     fig = Figure(figsize=(9.6, 4.2), dpi=100)
     axes = [fig.add_subplot(1, 3, i) for i in (1, 2, 3)]
@@ -218,6 +224,7 @@ def main() -> int:
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--count", type=int, default=0, help="headless: stop after this many rounds (0 = the whole list)")
     ap.add_argument("--memory-exact", action="store_true", help="the memory's write leaves earlier pairs exact (memory.py)")
+    ap.add_argument("--projection-exact", action="store_true", help="the code-to-weights step writes exactly too (memory_weights.py)")
     a = ap.parse_args()
     bootstrap_im2col_gemm_runtime()
     run = Runner(a)

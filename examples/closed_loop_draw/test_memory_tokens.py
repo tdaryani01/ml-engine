@@ -79,3 +79,14 @@ def test_exact_write_keeps_earlier_pairs_replaces_a_repeat_and_stops_when_full()
     with pytest.warns(RuntimeWarning, match="full"):
         assert m.write(rng.random(5), rng.random(7)) is False
     assert m.refused == 1 and np.array_equal(W, m.W)
+
+
+def test_exact_write_on_a_float32_matrix_keeps_old_pairs_and_stays_float32():
+    m = MemoryModel(7, 9000, width=128, scale=2.0, seed=0, dtype=np.float32, exact=True)      # more rows than one block
+    rng = np.random.default_rng(2)
+    X, Y = rng.uniform(-1, 1, (100, 7)), rng.standard_normal((100, 9000)).astype(np.float32)
+    for x, y in zip(X, Y):
+        m.write(x, y)
+    assert m.W.dtype == np.float32
+    err = np.linalg.norm(np.stack([m.read(x) for x in X]) - Y, axis=1) / np.linalg.norm(Y, axis=1)
+    assert err.max() < 0.01, err.max()
