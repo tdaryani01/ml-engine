@@ -39,13 +39,13 @@ def stall_gap(traces: list[str]) -> int:
 
 
 class System:
-    def __init__(self, spec: dict, out: Path, gap: int) -> None:
+    def __init__(self, spec: dict, out: Path, gap: int, *, name_width: int = M.EXACT_WIDTH) -> None:
         self.spec, self.gap = spec, gap
         cl = spec["cfg"]["closed_loop"]
         C, H, W = (int(x) for x in cl["canvas"])
         self.n_tok = int(cl["max_steps"]) * (int(spec["cfg"]["mhsa"]["action_dim"]) + 1)
         d_task = C * int(cl.get("target_pool", 7)) ** 2
-        self.names = NameMemory(self.n_tok, width=M.EXACT_WIDTH, scale=M.EXACT_SCALE, d_key=d_task)
+        self.names = NameMemory(self.n_tok, width=name_width, scale=M.EXACT_SCALE, d_key=d_task)
         self.pictures = M.make_memory(d_task, self.n_tok, seed=SEED, exact=True)
         self.project: MemoryModel | None = None
         self.labels = Labels(out / "labels.json")
@@ -82,7 +82,8 @@ class System:
         return fits
 
     # -- a round by name: no picture anywhere ------------------------------
-    def token_round(self, label: int, tokens: np.ndarray, code, *, others: dict | None = None):
+    def token_steps(self, label: int, tokens: np.ndarray, code, *, others: dict | None = None):
+        """A round by name, one boundary per step: yields (curve, canvas) and returns the same as ``token_round``."""
         s = self.session()      # its picture is blank and is never read: every goal below is a TokenGoal
         actor = s.app.actor
         row = actor.conditioning.embeddings[NAME_ROW]
@@ -105,6 +106,7 @@ class System:
         curve, canvases = [dist(out, tokens)], [canvas]
         other = [min((dist(out, o) for o in others.values()), default=None) if others else None]
         best, stall = curve[0], 0
+        yield curve, canvas
         while len(curve) <= F.BOUNDARIES and stall < self.gap:
             for _ in range(F.STEPS):
                 s.app.trainer.rollout_train(goal=goal, lr=s.lr, apply_updates=True)
@@ -115,7 +117,16 @@ class System:
                 best, stall = curve[-1], 0
             else:
                 stall += 1
+            yield curve, canvas
         return s, blank, out, curve, other, canvases
+
+    def token_round(self, label: int, tokens: np.ndarray, code, *, others: dict | None = None):
+        steps = self.token_steps(label, tokens, code, others=others)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value
 
     def ask(self, word: str, plug: Plug, others: dict | None = None):
         """The loop. Returns a record; None for the round when the name is unknown and the plug has no answer."""

@@ -37,3 +37,10 @@ def test_nothing_to_score_is_refused():
     require_scorable(DrawGoal(ids, np.zeros((1, 1, 4, 4))))
     require_scorable(TokenGoal(ids, np.zeros((1, 2, 5))))
     require_scorable(np.zeros((1, 1, 4, 4)))
+
+
+def test_only_draw_requests_become_names():
+    from examples.closed_loop_draw.names_window import read_name
+    assert read_name("draw a circle") == "circle" and read_name("Please draw me the Big  Circle!") == "big circle" and read_name("draw square please") == "square"
+    for bad in ("circle", "what is a circle?", "draw", "draw ../x", "draw a circle and then a square, please, and also tell me about it at great length"):
+        assert read_name(bad) is None, bad

@@ -1,0 +1,263 @@
+"""Names window: type "draw a <name>"; watch it look the name up, ask the source if it does not know it, and draw.
+
+    python -m examples.closed_loop_draw.names_window --session s.json --windows trace.jsonl [...] --state dir
+
+The source is the file drop in ``<state>/drop``: the window writes ``<name>.question.txt``; whoever answers writes ``<name>.json`` ({"tokens": [...]}) or {"dont_know": true}."""
+from __future__ import annotations
+
+import argparse, json, os, re, shutil, time
+from pathlib import Path
+
+import numpy as np
+
+from examples.closed_loop_draw import fresh_window as F
+from examples.closed_loop_draw.name_sources import FileDropSource
+from examples.closed_loop_draw.names_run import System, stall_gap
+from src.closed_loop.names import Plug
+
+WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
+REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?([a-z0-9][a-z0-9 \-]{0,39}?)\s*(?:please)?\s*[.!?]*\s*$", re.I)
+
+
+def read_name(sentence: str) -> str | None:
+    """Only "draw [a|an|the] <name>". The name is the rest of the sentence, lower case, as one exact label."""
+    m = REQUEST.match(sentence)
+    return " ".join(m.group(1).lower().split()) if m else None
+
+
+class Talk:
+    """The loop with its plain-language lines; no screen code, so it can be run without one."""
+
+    def __init__(self, spec: dict, state: Path, gap: int, say) -> None:
+        self.state, self.drop, self.say = state, state / "drop", say
+        self.drop.mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(__file__).with_name("name_format.md"), self.drop / "FORMAT.md")
+        self.system = System(spec, state, gap, name_width=WIDTH)
+        self.plug = Plug(FileDropSource(self.drop), self.system.n_tok)
+        self._load()
+        self.word: str | None = None
+        self.waiting = False
+        self.steps = None
+        self.canvas = self.teacher = None
+
+    # -- kept across restarts: the matrices only, plus the word <-> label table beside the plug
+    def _parts(self):
+        m = [("tokens", self.system.names.tokens), ("result", self.system.names.result)]
+        return m + ([("project", self.system.project)] if self.system.project is not None else [])
+
+    def _load(self) -> None:
+        p = self.state / "names.npz"
+        if not p.exists():
+            return
+        from src.closed_loop.memory import MemoryModel
+        from examples.closed_loop_draw import names_run as R
+        z = np.load(p)
+        if "project_W" in z:
+            self.system.project = MemoryModel(self.system.n_tok, z["project_W"].shape[0], width=R.PROJ_WIDTH, scale=R.PROJ_SCALE, seed=R.SEED + 1, dtype=np.float32, exact=True)
+        for name, m in self._parts():
+            m.W[...], m.P[...], m.S[...] = z[name + "_W"], z[name + "_P"], z[name + "_S"]
+            m.writes, m.covered = int(z[name + "_writes"]), int(z[name + "_covered"])
+
+    def _save(self) -> None:
+        out = {}
+        for name, m in self._parts():
+            out.update({name + "_W": m.W, name + "_P": m.P, name + "_S": m.S, name + "_writes": m.writes, name + "_covered": m.covered})
+        tmp = self.state / "names.tmp.npz"
+        np.savez(tmp, **out)
+        os.replace(tmp, self.state / "names.npz")
+
+    def taught(self) -> list[str]:
+        return [w for w, i in self.system.labels.words.items() if self.system.names.taught(i)]
+
+    @property
+    def busy(self) -> bool:
+        return self.waiting or self.steps is not None
+
+    def heard(self, sentence: str) -> None:
+        self.say("You", sentence)
+        if sentence.strip().lower() == "stop" and self.waiting:
+            self.waiting = False
+            (self.drop / f"{self.word}.question.txt").unlink(missing_ok=True)
+            self.say("System", f"I stopped waiting for \"{self.word}\". Nothing was stored.")
+            return
+        if self.busy:
+            self.say("System", f"I am still on \"{self.word}\". Ask again when it is finished" + (", or type stop." if self.waiting else "."))
+            return
+        word = read_name(sentence)
+        if word is None:
+            self.say("System", "I can only read requests like \"draw a circle\". Nothing was done.")
+            return
+        self.word, self.teacher, self.canvas = word, None, None
+        self.say("System", f"Looking up \"{word}\".")
+        label = self.system.labels.label(word)
+        kept = self.system.names.read(label)
+        if kept is None:
+            (self.drop / f"{word}.question.txt").write_text(f"what is {word}?\nAnswer by the rules in FORMAT.md, as {word}.json in this folder.\n")
+            self.say("System", f"I don't know it. I am asking the teacher: \"what is {word}?\"")
+            self.waiting = True
+            if not (self.drop / f"{word}.json").exists():
+                self.say("System", "Waiting for the teacher... (type stop to give up)")
+        else:
+            self.say("System", "I know it. Drawing it from memory; the first picture is what memory gives before any practice.")
+            self._begin(label, kept[0], kept[1], taught=False)
+
+    def _begin(self, label: int, tokens, code, *, taught: bool) -> None:
+        self.label, self.tokens, self.teaching = label, tokens, taught
+        self.teacher = self._render(tokens)
+        self.steps = self.system.token_steps(label, tokens, code)
+        self.t0 = time.time()
+
+    def _render(self, tokens) -> np.ndarray:
+        """The teacher's numbers drawn for the person watching only; the network never sees it."""
+        s = self.system.session()
+        env = s.app.env
+        env.reset(1)
+        for row in np.asarray(tokens, np.float32).reshape(14, 5):
+            obs = env.step(row[None, :])
+        s.close()
+        return np.array(obs[0, 0])
+
+    def tick(self) -> bool:
+        """One piece of work. True when the screen should be redrawn."""
+        if self.waiting:
+            answer = self.drop / f"{self.word}.json"
+            if not answer.exists():
+                return False
+            time.sleep(0.5)      # let the writer finish
+            tokens = self.plug.ask(self.word)
+            self.waiting = False
+            (self.drop / f"{self.word}.question.txt").unlink(missing_ok=True)
+            if tokens is None:
+                why = self.plug.refused
+                self.say("System", f"I refused the teacher's answer: {why}. Nothing was stored." if why else "The teacher says it doesn't know. Nothing was stored.")
+                answer.rename(answer.with_suffix(f".not_used_{int(time.time())}"))
+                return True
+            answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+            self.say("System", "The teacher answered with 14 strokes. Learning to draw them, from a blank start.")
+            self._begin(self.system.labels.label(self.word), tokens, None, taught=True)
+            return True
+        if self.steps is None:
+            return False
+        try:
+            curve, self.canvas = next(self.steps)
+            self.curve = curve
+            k = len(curve) - 1
+            if k == 0:
+                self.say("System", f"Start: {curve[0]:.3f} away from the teacher's numbers (0 = exactly the same).")
+            elif k % 10 == 0:
+                self.say("System", f"  boundary {k}: {curve[-1]:.4f} away.")
+        except StopIteration as done:
+            s, blank, out, curve, _, _ = done.value
+            self.system.names.write(self.label, self.tokens, out)      # latest replaces; nothing is chosen by how the round went
+            self.system.store_weights(s, blank, out)
+            s.close()
+            self.steps = None
+            self._save()
+            self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
+        return True
+
+
+def window(talk: Talk, lines: list, log) -> None:
+    import tkinter as tk
+
+    import matplotlib
+    matplotlib.use("TkAgg")
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    from matplotlib.figure import Figure
+
+    root = tk.Tk()
+    root.title("NAMES: type \"draw a ...\"  (the memory window is separate)")
+    root.geometry("1200x560")
+    left, right = tk.Frame(root), tk.Frame(root)
+    left.pack(side="left", fill="both", expand=True, padx=6, pady=6)
+    right.pack(side="right", fill="both", expand=True, padx=6, pady=6)
+    chat = tk.Text(left, wrap="word", width=62, state="disabled", font=("TkDefaultFont", 11))
+    chat.pack(fill="both", expand=True)
+    entry = tk.Entry(left, font=("TkDefaultFont", 13))
+    entry.pack(fill="x", pady=(6, 0))
+    names = tk.StringVar()
+    tk.Label(right, textvariable=names, wraplength=520, justify="left", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+    fig = Figure(figsize=(5.6, 3.2), dpi=100)
+    ims = []
+    for i, title in enumerate(("What the network draws now", "The teacher's (only for you)")):
+        ax = fig.add_subplot(1, 2, i + 1)
+        ax.set_title(title, fontsize=10); ax.set_xticks([]); ax.set_yticks([])
+        ims.append(ax.imshow(np.zeros((28, 28)), cmap="gray", vmin=0, vmax=1, interpolation="nearest"))
+    fig.tight_layout()
+    view = FigureCanvasTkAgg(fig, master=right)
+    view.get_tk_widget().pack(fill="both", expand=True)
+    shown = [0]
+
+    def show() -> None:
+        chat.configure(state="normal")
+        for who, text in lines[shown[0]:]:
+            chat.insert("end", f"{who}: {text}\n")
+        shown[0] = len(lines)
+        chat.configure(state="disabled"); chat.see("end")
+        names.set("Names taught: " + (", ".join(talk.taught()) or "none yet"))
+        blank = np.zeros((28, 28))
+        ims[0].set_data(np.clip(talk.canvas, 0, 1) if talk.canvas is not None else blank)
+        ims[1].set_data(np.clip(talk.teacher, 0, 1) if talk.teacher is not None else blank)
+        view.draw()
+
+    def send(_=None) -> None:
+        text = entry.get().strip()
+        if text:
+            entry.delete(0, "end")
+            talk.heard(text); show()
+
+    def tick() -> None:
+        try:
+            if talk.tick():
+                show()
+        except Exception as e:      # said on screen, not lost: the window stays up
+            talk.steps, talk.waiting = None, False
+            talk.say("System", f"Something broke: {type(e).__name__}: {e}"); show()
+            raise
+        finally:
+            root.after(20 if talk.steps is not None else 500, tick)
+
+    entry.bind("<Return>", send)
+    entry.focus_set()
+    show()
+    root.after(300, tick)
+    root.mainloop()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--session", required=True)
+    ap.add_argument("--windows", nargs="+", required=True, help="window trace.jsonl files the end-of-round rule is measured from")
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--say", action="append", help="no screen: type this, run until done or waiting, exit (repeatable)")
+    a = ap.parse_args()
+    F.bootstrap_im2col_gemm_runtime()
+    state = Path(a.state)
+    state.mkdir(parents=True, exist_ok=True)
+    log = state / "chat.log"
+    lines = [tuple(x.split("\t", 1)) for x in log.read_text().splitlines()] if log.exists() else []
+
+    def say(who: str, text: str) -> None:
+        lines.append((who, text))
+        with log.open("a") as f:
+            f.write(f"{who}\t{text}\n")
+        print(f"{who}: {text}", flush=True)
+
+    gap_file = state / "stall_gap.json"      # measured once, then fixed: the window records it came from can move or go
+    if not gap_file.exists():
+        gap_file.write_text(json.dumps(stall_gap(a.windows)))
+    talk = Talk(json.loads(Path(a.session).read_text()), state, json.loads(gap_file.read_text()), say)
+    if not lines:
+        say("System", "Type a request like \"draw a circle\".")
+    if a.say is None:
+        window(talk, lines, log)
+        return 0
+    for sentence in a.say:
+        talk.heard(sentence)
+        while talk.steps is not None or (talk.waiting and (talk.drop / f"{talk.word}.json").exists()):
+            talk.tick()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
