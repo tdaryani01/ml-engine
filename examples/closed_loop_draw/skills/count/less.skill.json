@@ -1,0 +1,20 @@
+{"slots": ["a", "b", "c", "s", "n", "k", "borrow"],
+ "shapes": [],
+ "lines": [
+  ["set", "borrow", "0"],
+  ["set", "n", "0"],
+  ["set", "s", ""],
+  ["put", "b", "s", "back"],
+  ["if_equal", "c", "0", 8],
+  ["recall", "after [s]", "[s] carry [k]"],
+  ["if_equal", "k", "0", 8],
+  ["set", "borrow", "1"],
+  ["if_equal", "s", "[a]", 14],
+  ["recall", "after [s]", "[s] carry [k]"],
+  ["if_equal", "k", "0", 12],
+  ["set", "borrow", "1"],
+  ["recall", "after [n]", "[n] carry [k]"],
+  ["if_equal", "a", "[a]", 8],
+  ["put", "borrow", "n", "front"],
+  ["stop", "n"]
+ ]}

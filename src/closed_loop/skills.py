@@ -1,0 +1,307 @@
+"""Skills: a fed list of lines kept in an exact memory under (skill name, line number), run on a scratchpad by a few general moves.
+
+Nothing here knows what the text in a slot means. A line is ``ROW`` whole numbers: ``[move, a, b, unit, end, target, n1, text1..., n2, text2...]``.
+In a text, a value of ``HOLE + k`` stands for slot k. An empty slot is ``None``. A run is plain data (a stack of frames), so it can pause on a missing
+fact, be saved, and carry on from the same line. Facts heard during a run are held in the run and written to memory only if the run finishes."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from typing import Any
+
+import numpy as np
+
+from src.closed_loop.memory import MemoryModel
+from src.closed_loop.names import Plug
+
+ROW = 70      # numbers in one memory item, a skill line or a fact's reply
+HOLE = 128      # a text value of HOLE + k stands for slot k
+NO_SLOT = 255
+SLOTS = 16
+D_KEY, WIDTH, SCALE = 64, 1024, 2.0      # as the sentence memory
+MAX_STEPS, MAX_SLOT, MAX_DEPTH = 10_000, 256, 32      # safety limits of one run: moves (called skills included), characters in a slot, skills inside skills
+SET, TAKE, PUT, RECALL, IF_EMPTY, IF_EQUAL, DO, STOP = range(1, 9)
+CHAR, WORD = 0, 1
+FRONT, BACK = 0, 1
+
+
+def pack(head: list[int], text1: list[int] = (), text2: list[int] = ()) -> list[int]:
+    cells = list(head) + [0] * (6 - len(head)) + [len(text1), *text1, len(text2), *text2]
+    if len(cells) > ROW:
+        raise ValueError(f"a line holds {ROW} numbers, this one needs {len(cells)}")
+    return cells + [0] * (ROW - len(cells))
+
+
+def unpack(row: list[int]) -> tuple[list[int], list[int], list[int]]:
+    n1 = row[6]
+    n2 = row[7 + n1]
+    return row[:6], row[7:7 + n1], row[8 + n1:8 + n1 + n2]
+
+
+def pack_text(text: str) -> list[int]:
+    cells = [ord(c) for c in text]
+    if len(cells) >= ROW or any(c >= HOLE for c in cells):
+        raise ValueError(f"a reply is at most {ROW - 1} plain characters")
+    return [len(cells), *cells] + [0] * (ROW - 1 - len(cells))
+
+
+def unpack_text(row: list[int]) -> str:
+    return "".join(chr(c) for c in row[1:1 + row[0]])
+
+
+class SkillMemory:
+    """One exact memory for skill lines and facts, apart from every other memory. ``covers`` tells "not there" from an empty reply."""
+
+    def __init__(self, *, width: int = WIDTH) -> None:
+        self.model = MemoryModel(D_KEY, ROW, width=width, scale=SCALE, seed=7, exact=True)
+        self.refused: list[str] = []      # every write that did not happen, and why
+
+    @staticmethod
+    def _key(name: str) -> np.ndarray:
+        seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "little")
+        v = np.random.default_rng(seed).standard_normal(D_KEY)
+        return v / np.linalg.norm(v)
+
+    def room(self) -> int:
+        """New items that still fit. The last direction is never used: once all are covered, memory.covers() says yes to every key."""
+        return self.model.width - 1 - self.model.covered
+
+    def _read(self, name: str) -> list[int] | None:
+        v = self._key(name)
+        return [int(round(float(x))) for x in self.model.read(v)] if self.model.writes and self.model.covers(v) else None
+
+    def _write(self, name: str, row: list[int]) -> bool:
+        v = self._key(name)
+        new = not (self.model.writes and self.model.covers(v))
+        if new and self.room() < 1:
+            self.refused.append(f"memory is full ({self.model.covered} of {self.model.width}): {name!r} not written")
+            return False
+        if not self.model.write(v, np.asarray(row, dtype=np.float64)):
+            self.refused.append(f"the memory refused {name!r}")
+            return False
+        if self._read(name) != list(row):
+            self.refused.append(f"{name!r} does not read back as written")
+            return False
+        return True
+
+    # -- shapes: sentence patterns with holes, kept by number 0, 1, 2 ... in the same memory, so they are read without any list outside it
+    def shapes(self) -> list[tuple[str, list[int]]]:
+        out = []
+        while (row := self._read(f"shape\0{len(out)}")) is not None:
+            _, name, cells = unpack(row)
+            out.append(("".join(map(chr, name)), cells))
+        return out
+
+    def learn_shape(self, row) -> bool:
+        checked = Plug(lambda _: row, ROW, low=0, high=255).ask("shape")
+        if checked is None:
+            self.refused.append(f"a shape is not {ROW} numbers from 0 to 255")
+            return False
+        row = [int(round(float(x))) for x in checked]
+        _, name, cells = unpack(row)
+        if not any(c < HOLE and chr(c).strip() for c in cells):
+            self.refused.append("a shape needs at least one fixed word, or it would take every sentence: not written")
+            return False
+        held = self.shapes()
+        return (("".join(map(chr, name)), cells) in held) or self._write(f"shape\0{len(held)}", row)
+
+    # -- on disk: the matrices only, like the other memories
+    def save(self, path) -> None:
+        m, tmp = self.model, f"{path}.tmp.npz"
+        np.savez(tmp, W=m.W, P=m.P, S=m.S, writes=m.writes, covered=m.covered)
+        os.replace(tmp, path)
+
+    def load(self, path) -> None:
+        if os.path.exists(path):
+            z, m = np.load(path), self.model
+            m.W[...], m.P[...], m.S[...] = z["W"], z["P"], z["S"]
+            m.writes, m.covered = int(z["writes"]), int(z["covered"])
+
+    def line(self, skill: str, n: int) -> list[int] | None:
+        return self._read(f"line\0{skill}\0{n}")
+
+    def fact(self, sentence: str) -> str | None:
+        row = self._read(f"fact\0{sentence}")
+        return None if row is None else unpack_text(row)
+
+    def teach(self, sentence: str, reply: str) -> bool:
+        return self._write(f"fact\0{sentence}", pack_text(reply))
+
+    def learn(self, skill: str, rows: list) -> bool:
+        """A whole skill or none of it. A shorter skill taught over a longer one leaves the old extra lines behind."""
+        checked = [Plug(lambda _, r=r: r, ROW, low=0, high=255).ask(skill) for r in rows]
+        if not rows or any(r is None for r in checked):
+            self.refused.append(f"skill {skill!r}: a line is not {ROW} numbers from 0 to 255")
+            return False
+        keys = [self._key(f"line\0{skill}\0{n}") for n in range(len(rows))]
+        new = sum(not (self.model.writes and self.model.covers(k)) for k in keys)
+        if new > self.room():
+            self.refused.append(f"memory has room for {self.room()} more items, skill {skill!r} needs {new}: not written")
+            return False
+        return all([self._write(f"line\0{skill}\0{n}", [int(round(float(x))) for x in r]) for n, r in enumerate(checked)])
+
+
+def words(sentence: str) -> list[str]:
+    """A sentence in pieces: words, and each other mark on its own ("85?" is "85", "?"). A full stop, ? or ! at the very end is left out."""
+    out = re.findall(r"\w+(?:'\w+)*|\[\w+\]|[^\w\s]", sentence.lower())
+    while out and out[-1] in ".?!":
+        out.pop()
+    return out
+
+
+def match(memory: SkillMemory, sentence: str) -> list[tuple[str, dict[int, str]]]:
+    """The skills whose shape the sentence fits best, with what each hole took (one word each). Fixed words must be the same; the shape with most of
+    them wins. More than one answer is an exact tie: the caller asks."""
+    said, fits = words(sentence), []
+    for skill, cells in memory.shapes():
+        shape = words("".join(f" [{c - HOLE}] " if c >= HOLE else chr(c) for c in cells))
+        if len(shape) != len(said):
+            continue
+        holes = [(re.fullmatch(r"\[(\d+)\]", s), w) for s, w in zip(shape, said)]
+        if all(h or s == w for (h, w), s in zip(holes, shape)):
+            fits.append((sum(h is None for h, _ in holes), skill, {int(h[1]): w for h, w in holes if h}))
+    best = max((f[0] for f in fits), default=0)
+    out: list[tuple[str, dict[int, str]]] = []
+    for n, skill, inputs in fits:
+        if n == best and (skill, inputs) not in out:
+            out.append((skill, inputs))
+    return out
+
+
+def _frame(skill: str, inputs: dict[int, str | None], out: int = NO_SLOT) -> dict:
+    slots: list[str | None] = [None] * SLOTS
+    for k, v in inputs.items():
+        slots[int(k)] = v or None
+    return {"skill": skill, "line": 0, "slots": slots, "out": out}
+
+
+def start(skill: str, inputs: list[str] | dict[int, str]) -> dict:
+    """A new run. ``inputs``: what goes in which slot (a list fills slots 0, 1, ...)."""
+    given = inputs if isinstance(inputs, dict) else dict(enumerate(inputs))
+    return {"stack": [_frame(skill, given)], "steps": 0, "heard": {}, "recalls": []}
+
+
+class _Stop(Exception):
+    pass
+
+
+def _piece(s: str, unit: int, end: int) -> tuple[str, str]:
+    """(the piece taken, what is left)."""
+    if unit == CHAR:
+        return (s[0], s[1:]) if end == FRONT else (s[-1], s[:-1])
+    words = s.split()
+    if not words:
+        return "", ""
+    taken = words.pop(0 if end == FRONT else -1)
+    return taken, " ".join(words)
+
+
+def _fill(text: list[int], slots: list) -> str:
+    out = []
+    for c in text:
+        if c >= HOLE:
+            if slots[c - HOLE] is None:
+                raise _Stop(f"the recall needs slot {c - HOLE}, which is empty")
+            out.append(slots[c - HOLE])
+        else:
+            out.append(chr(c))
+    return "".join(out)
+
+
+def _fit(shape: list[int], reply: str) -> dict[int, str]:
+    """Slots filled from the reply by the shape's fixed words; no position in the reply is assumed."""
+    holes = [c - HOLE for c in shape if c >= HOLE]
+    if len(set(holes)) != len(holes) or any(a >= HOLE and b >= HOLE for a, b in zip(shape, shape[1:])):
+        raise _Stop("a reply shape may not have two holes side by side or one slot twice")
+    found = re.fullmatch("".join("(.+?)" if c >= HOLE else re.escape(chr(c)) for c in shape), reply, flags=re.DOTALL)
+    if found is None:
+        raise _Stop(f"the reply {reply!r} does not fit the line's reply shape")
+    return dict(zip(holes, found.groups()))
+
+
+def _move(memory: SkillMemory, run: dict) -> dict | None:
+    """One line. Returns a report when the run ends or pauses, else None."""
+    frame = run["stack"][-1]
+    slots, row = frame["slots"], memory.line(frame["skill"], frame["line"])
+    if row is None:
+        raise _Stop("there is no such line in memory")
+    (op, a, b, unit, end, target), text1, text2 = unpack(row)
+    goto = frame["line"] + 1
+    if op == SET:
+        slots[a] = "".join(map(chr, text1)) or None
+    elif op == TAKE:
+        piece, rest = ("", "") if slots[a] is None else _piece(slots[a], unit, end)
+        slots[a], slots[b] = rest or None, piece or None
+    elif op == PUT:
+        joined = (slots[a] or "") + (slots[b] or "") if end == FRONT else (slots[b] or "") + (slots[a] or "")
+        if len(joined) > MAX_SLOT:
+            raise _Stop(f"safety limit: a slot would hold more than {MAX_SLOT} characters")
+        slots[b] = joined or None
+    elif op == RECALL:
+        sentence = _fill(text1, slots)
+        reply = memory.fact(sentence)
+        if reply is None:
+            reply = run["heard"].get(sentence)
+        if reply is None:
+            return {"state": "ask", "question": sentence, "shape": "".join("[...]" if c >= HOLE else chr(c) for c in text2),
+                    "skill": frame["skill"], "line": frame["line"], "slots": list(slots)}
+        for k, v in _fit(text2, reply).items():
+            slots[k] = v
+        run["recalls"].append([sentence, reply, sentence in run["heard"]])      # for whoever watches
+    elif op == IF_EMPTY:
+        goto = target if slots[a] is None else goto
+    elif op == IF_EQUAL:
+        other = ("".join(map(chr, text1)) or None) if b == NO_SLOT else slots[b]
+        goto = target if slots[a] == other else goto
+    elif op == DO:
+        if len(run["stack"]) >= MAX_DEPTH:
+            raise _Stop(f"safety limit: more than {MAX_DEPTH} skills inside each other")
+        inputs = {text2[i + 1]: slots[text2[i]] for i in range(0, len(text2), 2)}
+        run["stack"].append(_frame("".join(map(chr, text1)), inputs, out=a))
+        return None      # the caller moves on when the called skill stops
+    elif op == STOP:
+        value = slots[a]
+        done = run["stack"].pop()
+        if not run["stack"]:
+            return {"state": "done", "value": value}
+        run["stack"][-1]["slots"][done["out"]] = value
+        run["stack"][-1]["line"] += 1
+        return None
+    else:
+        raise _Stop(f"no move numbered {op}")
+    frame["line"] = goto
+    return None
+
+
+def step_on(memory: SkillMemory, run: dict) -> dict[str, Any]:
+    """Run until it says something ("done"), needs a fact ("ask") or is stopped ("failed"). Facts are written only on "done"."""
+    while True:
+        where = run["stack"][-1]
+        at = {"skill": where["skill"], "line": where["line"], "slots": list(where["slots"])}
+        try:
+            if run["steps"] >= MAX_STEPS:
+                raise _Stop(f"safety limit: {MAX_STEPS} moves in one run")
+            report = _move(memory, run)
+        except (_Stop, IndexError) as e:
+            return {"state": "failed", "reason": str(e), **at}
+        if report is None or report["state"] != "ask":
+            run["steps"] += 1
+        if report is None:
+            continue
+        if report["state"] == "done":
+            before = len(memory.refused)
+            kept = sum(memory.teach(sentence, reply) for sentence, reply in run["heard"].items())
+            report.update(steps=run["steps"], learned=kept, not_written=memory.refused[before:])
+        return report
+
+
+def answer(run: dict, report: dict, source) -> str | None:
+    """Ask the source about the question the run paused on. It gets the whole report (question, shape, skill, line, slots) and answers with ``ROW`` numbers,
+    checked by the plug. Returns why there is no usable answer (the run stays paused), or None: the run then goes on from the same line."""
+    plug = Plug(source, ROW, low=0, high=HOLE - 1)
+    row = plug.ask(report)
+    if row is None:
+        return plug.refused or "the source does not know"
+    run["heard"][report["question"]] = unpack_text([int(round(float(x))) for x in row])
+    return None
