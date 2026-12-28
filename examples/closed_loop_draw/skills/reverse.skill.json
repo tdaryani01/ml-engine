@@ -1,4 +1,5 @@
 {"slots": ["w", "out", "p"],
+ "shapes": ["say [w] backwards"],
  "lines": [
   ["take", "w", "p", "char", "back"],
   ["if_empty", "p", 4],

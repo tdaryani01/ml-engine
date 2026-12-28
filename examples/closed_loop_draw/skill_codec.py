@@ -54,6 +54,11 @@ def assemble(skill: dict) -> list[list[int]]:
     return rows
 
 
+def assemble_shapes(skill: dict, name: str) -> list[list[int]]:
+    """{"shapes": ["what's [x] plus [y]?"]}: a hole is named by the slot it fills."""
+    return [S.pack([0], [ord(ch) for ch in name], _text(s.lower(), skill["slots"])) for s in skill.get("shapes", [])]
+
+
 class SkillSource:
     """``<folder>/<name>.skill.json``: the third kind of answer the plug can give, a skill's lines."""
 

@@ -6,6 +6,7 @@ fact, be saved, and carry on from the same line. Facts heard during a run are he
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from typing import Any
 
@@ -84,6 +85,39 @@ class SkillMemory:
             return False
         return True
 
+    # -- shapes: sentence patterns with holes, kept by number 0, 1, 2 ... in the same memory, so they are read without any list outside it
+    def shapes(self) -> list[tuple[str, list[int]]]:
+        out = []
+        while (row := self._read(f"shape\0{len(out)}")) is not None:
+            _, name, cells = unpack(row)
+            out.append(("".join(map(chr, name)), cells))
+        return out
+
+    def learn_shape(self, row) -> bool:
+        checked = Plug(lambda _: row, ROW, low=0, high=255).ask("shape")
+        if checked is None:
+            self.refused.append(f"a shape is not {ROW} numbers from 0 to 255")
+            return False
+        row = [int(round(float(x))) for x in checked]
+        _, name, cells = unpack(row)
+        if not any(c < HOLE and chr(c).strip() for c in cells):
+            self.refused.append("a shape needs at least one fixed word, or it would take every sentence: not written")
+            return False
+        held = self.shapes()
+        return (("".join(map(chr, name)), cells) in held) or self._write(f"shape\0{len(held)}", row)
+
+    # -- on disk: the matrices only, like the other memories
+    def save(self, path) -> None:
+        m, tmp = self.model, f"{path}.tmp.npz"
+        np.savez(tmp, W=m.W, P=m.P, S=m.S, writes=m.writes, covered=m.covered)
+        os.replace(tmp, path)
+
+    def load(self, path) -> None:
+        if os.path.exists(path):
+            z, m = np.load(path), self.model
+            m.W[...], m.P[...], m.S[...] = z["W"], z["P"], z["S"]
+            m.writes, m.covered = int(z["writes"]), int(z["covered"])
+
     def line(self, skill: str, n: int) -> list[int] | None:
         return self._read(f"line\0{skill}\0{n}")
 
@@ -108,6 +142,33 @@ class SkillMemory:
         return all([self._write(f"line\0{skill}\0{n}", [int(round(float(x))) for x in r]) for n, r in enumerate(checked)])
 
 
+def words(sentence: str) -> list[str]:
+    """A sentence in pieces: words, and each other mark on its own ("85?" is "85", "?"). A full stop, ? or ! at the very end is left out."""
+    out = re.findall(r"\w+(?:'\w+)*|\[\w+\]|[^\w\s]", sentence.lower())
+    while out and out[-1] in ".?!":
+        out.pop()
+    return out
+
+
+def match(memory: SkillMemory, sentence: str) -> list[tuple[str, dict[int, str]]]:
+    """The skills whose shape the sentence fits best, with what each hole took (one word each). Fixed words must be the same; the shape with most of
+    them wins. More than one answer is an exact tie: the caller asks."""
+    said, fits = words(sentence), []
+    for skill, cells in memory.shapes():
+        shape = words("".join(f" [{c - HOLE}] " if c >= HOLE else chr(c) for c in cells))
+        if len(shape) != len(said):
+            continue
+        holes = [(re.fullmatch(r"\[(\d+)\]", s), w) for s, w in zip(shape, said)]
+        if all(h or s == w for (h, w), s in zip(holes, shape)):
+            fits.append((sum(h is None for h, _ in holes), skill, {int(h[1]): w for h, w in holes if h}))
+    best = max((f[0] for f in fits), default=0)
+    out: list[tuple[str, dict[int, str]]] = []
+    for n, skill, inputs in fits:
+        if n == best and (skill, inputs) not in out:
+            out.append((skill, inputs))
+    return out
+
+
 def _frame(skill: str, inputs: dict[int, str | None], out: int = NO_SLOT) -> dict:
     slots: list[str | None] = [None] * SLOTS
     for k, v in inputs.items():
@@ -115,9 +176,10 @@ def _frame(skill: str, inputs: dict[int, str | None], out: int = NO_SLOT) -> dic
     return {"skill": skill, "line": 0, "slots": slots, "out": out}
 
 
-def start(skill: str, inputs: list[str]) -> dict:
-    """A new run. Starting a skill by its name is scaffolding: choosing one from a sentence is not built."""
-    return {"stack": [_frame(skill, dict(enumerate(inputs)))], "steps": 0, "heard": {}}
+def start(skill: str, inputs: list[str] | dict[int, str]) -> dict:
+    """A new run. ``inputs``: what goes in which slot (a list fills slots 0, 1, ...)."""
+    given = inputs if isinstance(inputs, dict) else dict(enumerate(inputs))
+    return {"stack": [_frame(skill, given)], "steps": 0, "heard": {}, "recalls": []}
 
 
 class _Stop(Exception):
@@ -186,6 +248,7 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
                     "skill": frame["skill"], "line": frame["line"], "slots": list(slots)}
         for k, v in _fit(text2, reply).items():
             slots[k] = v
+        run["recalls"].append([sentence, reply, sentence in run["heard"]])      # for whoever watches
     elif op == IF_EMPTY:
         goto = target if slots[a] is None else goto
     elif op == IF_EQUAL:

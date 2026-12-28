@@ -4,6 +4,9 @@ so it can ask itself for a drawing. Only what a person typed is ever answered: w
 
     python -m examples.closed_loop_draw.names_window --session s.json --windows trace.jsonl [...] --state dir
 
+A sentence it was never taught that fits the shape of a skill it holds is worked out by running the skill (src/closed_loop/skills.py); a fact the run
+needs and does not have is asked through the same drop folder, and the run goes on from where it stopped.
+
 The source is the file drop in ``<state>/drop``: the window writes ``<name>.question.txt``; whoever answers writes ``<name>.json`` ({"tokens": [...]}) a sentence is answered with {"say": "..."} instead, or either with {"dont_know": true}."""
 from __future__ import annotations
 
@@ -17,7 +20,9 @@ from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
 from examples.closed_loop_draw.say_codec import decode, encode
+from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from examples.closed_loop_draw.speech import Speech
+from src.closed_loop import skills as S
 from src.closed_loop.names import Plug
 
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
@@ -38,6 +43,7 @@ class Talk:
         self.drop.mkdir(parents=True, exist_ok=True)
         shutil.copy(Path(__file__).with_name("name_format.md"), self.drop / "FORMAT.md")
         shutil.copy(Path(__file__).with_name("say_format.md"), self.drop / "SAY.md")
+        shutil.copy(Path(__file__).with_name("skills") / "add.skill.json", self.drop / "add.skill.json")      # for the teacher to answer with
         self.system = System(spec, state, gap, name_width=WIDTH)
         self.plug = Plug(FileDropSource(self.drop), self.system.n_tok)
         self.speech = Speech(self.system.n_tok, gap)      # words have their own network and memories; nothing is drawn for them
@@ -47,6 +53,12 @@ class Talk:
         self.say_source = self.say_plug.source
         self._load(self.system, "names")
         self._load(self.speech, "words")
+        self.skills = S.SkillMemory()      # skill lines, shapes and the facts skills recall: apart from the sentence memory
+        self.skills.load(state / "skills.npz")
+        self.run: dict | None = None      # the skill run in hand
+        self.asked: dict = {}
+        self.choices: list = []
+        self.told = self.run_number = 0
         self.kind, self.ask_name = "draw", ""
         self.word: str | None = None
         self.waiting = False
@@ -80,6 +92,122 @@ class Talk:
         np.savez(tmp, **out)
         os.replace(tmp, self.state / f"{stem}.npz")
 
+    # -- skills -------------------------------------------------------------------------------------------------------------------------------
+    def _route(self, sentence: str) -> bool:
+        """A sentence not known whole that fits a shape goes to its skill. Known sentences and sentences that fit nothing go on as before."""
+        label = self.system.labels.words.get("say:" + sentence)
+        if label is not None and self.speech.names.read(label) is not None:
+            return False
+        fits = S.match(self.skills, sentence)
+        if not fits:
+            return False
+        self.kind, self.word = "say", sentence
+        self.teacher, self.canvas = None, None
+        self.saying = self.taught_words = ""
+        if len(fits) == 1:
+            self._start_run(*fits[0])
+            return True
+        self.choices = fits
+        names = sorted({skill for skill, _ in fits})
+        self._put_question("choose", f"which skill is meant by: {sentence}",
+                           f"These fit it equally: {', '.join(names)}. Answer {{\"use\": \"<one of them>\"}} as %s.json in this folder.",
+                           f"More than one skill fits ({', '.join(names)}). I am asking the teacher which.")
+        return True
+
+    def _put_question(self, kind: str, question: str, how: str, shown: str) -> None:
+        self.run_number += 1
+        self.kind, self.ask_name = kind, f"skill-{int(time.time())}-{self.run_number}"
+        (self.drop / f"{self.ask_name}.question.txt").write_text(f"{question}\n{how.replace('%s', self.ask_name)}\n")
+        self.say("System", shown)
+        self.waiting = True
+
+    def _start_run(self, skill: str, inputs: dict) -> None:
+        self.kind = "say"
+        self.say("System", f"This fits my skill \"{skill}\" with {', '.join(inputs.values()) or 'nothing'}. Working it out.")
+        self.run, self.told = S.start(skill, inputs), 0
+        self._run_on()
+
+    def _run_on(self) -> None:
+        r = S.step_on(self.skills, self.run)
+        for sentence, reply, heard in self.run["recalls"][self.told:]:
+            self.say("System", f"  {'the teacher told me' if heard else 'I remember'}: {sentence} -> {reply}")
+        self.told = len(self.run["recalls"])
+        if r["state"] == "ask":
+            self.asked = r
+            self._put_question("fact", f"what do you say when you hear: {r['question']}",
+                               f"Skill \"{r['skill']}\" needs this at line {r['line']}. Its reply must have the shape: {r['shape']}\n"
+                               f"Answer {{\"say\": \"...\"}} or {{\"dont_know\": true}} as %s.json in this folder.",
+                               f"My skill \"{r['skill']}\" needs: {r['question']}. I don't know it, so I am asking the teacher.")
+            return
+        self.run = None
+        if r["state"] == "failed":
+            self.say("System", f"I stopped the skill \"{r['skill']}\" at line {r['line']}: {r['reason']}. Slots: {[v for v in r['slots'] if v]}. Nothing was stored.")
+            return
+        for why in r["not_written"]:
+            self.say("System", f"Not saved: {why}")
+        if r["learned"]:
+            self.skills.save(self.state / "skills.npz")
+        answer = r["value"] or ""
+        self.say("System", f"Worked out in {r['steps']} steps.")
+        self.saying = answer
+        self.say("System says", answer)
+        name = read_name(answer)
+        if name is not None:
+            self.say("System", "What I said is something I can do.")
+            self._draw(name)
+
+    def _learn_skill(self, d: dict) -> None:
+        """The teacher's answer was a skill (lines and/or shapes) instead of a reply: keep it, then try the sentence on it."""
+        sentence, before = self.word, len(self.skills.refused)
+        try:
+            name = str(d["skill"])
+            lines = assemble({"slots": d["slots"], "lines": d["lines"]}) if d.get("lines") else []
+            shapes = assemble_shapes(d, name)
+        except (KeyError, ValueError, TypeError, IndexError) as e:
+            self.say("System", f"I could not read that skill: {type(e).__name__}: {e}. Nothing was stored.")
+            return
+        if lines and self.skills.learn(name, lines):
+            self.say("System", f"The teacher gave me the skill \"{name}\": {len(lines)} lines.")
+        kept = sum(self.skills.learn_shape(row) for row in shapes) if self.skills.line(name, 0) is not None else 0
+        if kept:
+            self.say("System", f"Sentences like {', '.join(d['shapes'])} go to \"{name}\".")
+        for why in self.skills.refused[before:]:
+            self.say("System", f"Not saved: {why}")
+        self.skills.save(self.state / "skills.npz")
+        if not self._route(sentence):
+            self.say("System", f"I kept what I was given, but \"{sentence}\" does not fit any of its shapes.")
+
+    def _skill_answer(self) -> bool:
+        """An answer to a question of a skill run, or a skill given as the answer. False: an ordinary answer."""
+        answer = self.drop / f"{self.ask_name}.json"
+        try:
+            d = json.loads(answer.read_text())
+        except (OSError, ValueError):
+            d = None
+        gave_skill = self.kind == "say" and isinstance(d, dict) and "skill" in d
+        if self.kind not in ("fact", "choose") and not gave_skill:
+            return False
+        kind, self.waiting = self.kind, False
+        (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
+        answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+        if gave_skill:
+            self._learn_skill(d)
+        elif kind == "choose":
+            picked = [f for f in self.choices if isinstance(d, dict) and f[0] == d.get("use")]
+            if len(picked) == 1:
+                self._start_run(*picked[0])
+            else:
+                self.say("System", "I was not told which skill to use. I did nothing.")
+        else:
+            said = d.get("say") if isinstance(d, dict) else None
+            why = S.answer(self.run, self.asked, lambda _: None if said is None else S.pack_text(" ".join(str(said).lower().split())))
+            if why:
+                self.run = None
+                self.say("System", f"I have no usable answer ({why}), so I stopped the skill. Nothing was stored.")
+            else:
+                self._run_on()
+        return True
+
     def taught(self) -> list[str]:
         return [w for w, i in self.system.labels.words.items() if not w.startswith("say:") and self.system.names.taught(i)]
 
@@ -90,7 +218,7 @@ class Talk:
     def heard(self, sentence: str) -> None:
         self.say("You", sentence)
         if sentence.strip().lower() == "stop" and self.waiting:
-            self.waiting = False
+            self.waiting, self.run = False, None
             (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
             self.say("System", f"I stopped waiting for \"{self.word}\". Nothing was stored.")
             return
@@ -101,7 +229,9 @@ class Talk:
             return
         word = read_name(sentence)
         if word is None:
-            self._answer(" ".join(sentence.lower().split()))
+            said = " ".join(sentence.lower().split())
+            if not self._route(said):
+                self._answer(said)
         else:
             self._draw(word)
 
@@ -198,6 +328,8 @@ class Talk:
             if not answer.exists():
                 return False
             time.sleep(0.5)      # let the writer finish
+            if self._skill_answer():
+                return True
             right, kind_words = self.say_source.verdict(self.ask_name) if self.kind == "say" else (False, "")
             if right and self.tried:
                 self._kept_try(answer, kind_words)
@@ -333,7 +465,7 @@ def window(talk: Talk, lines: list, log) -> None:
 
     def refresh() -> None:
         if talk.waiting:
-            about = f"what is {talk.word}?" if talk.kind == "draw" else f"what to say to: {talk.word}"
+            about = f"what is {talk.word}?" if talk.kind == "draw" else f"{talk.asked['question']}  (working out: {talk.word})" if talk.kind == "fact" else f"what to say to: {talk.word}"
             state(f"WAITING for the teacher: {about}  Typing is off. Press Stop to give up.", "#ffd59e", typing=False, press="Stop")
         elif talk.steps is not None:
             k = max(len(getattr(talk, "curve", [])) - 1, 0) if talk.started else 0
@@ -358,7 +490,7 @@ def window(talk: Talk, lines: list, log) -> None:
             if talk.tick():
                 show(); refresh()
         except Exception as e:      # said on screen, not lost: the window stays up
-            talk.steps, talk.waiting = None, False
+            talk.steps, talk.waiting, talk.run = None, False, None
             talk.say("System", f"Something broke: {type(e).__name__}: {e}"); show(); refresh()
             raise
         finally:

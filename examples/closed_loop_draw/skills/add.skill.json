@@ -1,4 +1,5 @@
 {"slots": ["x", "y", "c", "a", "b", "d", "r"],
+ "shapes": ["what's [x] plus [y]?"],
  "lines": [
   ["set", "c", "0"],
   ["if_empty", "x", 3],

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from examples.closed_loop_draw.skill_codec import SkillSource, assemble
+from examples.closed_loop_draw.skill_codec import SkillSource, assemble, assemble_shapes
 from src.closed_loop import skills as S
 
 SKILLS = Path(__file__).parent / "skills"
@@ -149,3 +149,39 @@ def test_a_pause_inside_a_called_skill_resumes_there():
     run = S.start("pair", ["47 85"])
     first = S.step_on(learned("add", "pair"), run)
     assert (first["skill"], first["line"], len(run["stack"])) == ("add", 8, 2)
+
+
+def shaped(memory, name, *shapes):
+    d = json.loads((SKILLS / f"{name}.skill.json").read_text())
+    for row in assemble_shapes({"slots": d["slots"], "shapes": shapes or d["shapes"]}, name):
+        assert memory.learn_shape(row), memory.refused
+
+
+def test_a_sentence_fits_a_shape_and_most_fixed_words_wins_a_tie_is_left_open():
+    m = learned("add", "reverse")
+    shaped(m, "add")
+    shaped(m, "add", "[x] + [y]")
+    shaped(m, "reverse")
+    assert S.match(m, "what's 47 plus 85?") == [("add", {0: "47", 1: "85"})] == S.match(m, "47+85")
+    assert S.match(m, "say circle backwards") == [("reverse", {0: "circle"})]
+    assert not S.match(m, "what's 2 plus 2 plus 3?") and not S.match(m, "draw me something")
+    shaped(m, "add", "[x] and [y]")
+    shaped(m, "reverse", "[w] and water")
+    assert S.match(m, "salt and water") == [("reverse", {0: "salt"})]      # two fixed words beat one
+    shaped(m, "reverse", "say [w] plus")
+    shaped(m, "add", "say [x] plus")
+    assert sorted(n for n, _ in S.match(m, "say two plus")) == ["add", "reverse"]
+    before = len(m.shapes())
+    shaped(m, "add", "[x] + [y]")
+    assert len(m.shapes()) == before
+    assert not m.learn_shape(assemble_shapes({"slots": ["x", "y"], "shapes": ["[x] [y]"]}, "add")[0]) and "fixed word" in m.refused[-1]
+
+
+def test_skills_shapes_and_facts_survive_a_save_and_load(tmp_path):
+    m = learned("add")
+    shaped(m, "add")
+    assert drive(m, "add", ["47", "85"], teacher)[0]["value"] == "132"
+    m.save(tmp_path / "skills.npz")
+    again = S.SkillMemory()
+    again.load(tmp_path / "skills.npz")
+    assert S.match(again, "what's 47 plus 85?") and drive(again, "add", ["47", "85"])[0]["value"] == "132"
