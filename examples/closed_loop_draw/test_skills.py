@@ -29,6 +29,11 @@ def learned(*names: str, memory: S.SkillMemory | None = None) -> S.SkillMemory:
     return m
 
 
+def as_source(reply):
+    """A sentence -> reply function, put behind the plug: it is handed the run's report and answers in numbers."""
+    return lambda report: S.pack_text(reply(report["question"]))
+
+
 def drive(memory, skill, inputs, source=None):
     """The plug's side: answer what is asked, through saved-and-reloaded run state, until the run ends."""
     run, asked = S.start(skill, inputs), []
@@ -38,7 +43,7 @@ def drive(memory, skill, inputs, source=None):
             return r, asked
         asked.append(r["question"])
         run = json.loads(json.dumps(run))      # nothing but plain data has to survive the pause
-        S.answer(run, r["question"], source(r["question"]))
+        assert S.answer(run, r, as_source(source)) is None
 
 
 def unused_sum(rng: random.Random, n: int, m: int) -> tuple[str, str]:
@@ -115,3 +120,23 @@ def test_a_full_memory_reports_the_refusal_and_keeps_what_it_has():
     assert not m.learn("reverse", SkillSource(SKILLS)("reverse")) and m.line("reverse", 0) is None
     assert m.fact("s7") is None and [m.fact(f"s{i}") for i in range(7)] == [f"r{i}" for i in range(7)]
     assert m.teach("s0", "new") and m.fact("s0") == "new"
+
+
+def test_a_bad_reply_is_refused_at_the_plug_and_the_run_stays_paused():
+    m, run, seen = learned("add"), S.start("add", ["47", "85"]), []
+    held = m.model.covered
+    r = S.step_on(m, run)
+    assert S.answer(run, r, lambda rep: seen.append(rep) or S.pack_text(teacher(rep["question"]))) is None
+    assert (seen[0]["skill"], seen[0]["line"]) == ("add", 8) and seen[0]["slots"][3:5] == ["7", "5"]
+    r = S.step_on(m, run)
+    for bad in ("write \u00e9 carry 1", "x" * 70):
+        assert "unreadable" in S.answer(run, r, as_source(lambda q: bad))
+    assert S.answer(run, r, lambda rep: None) and S.step_on(m, run)["question"] == r["question"] and m.model.covered == held
+    assert S.answer(run, r, as_source(teacher)) is None
+    assert S.step_on(m, run)["value"] == "132"
+
+
+def test_only_facts_really_written_are_counted():
+    m = learned("add", memory=S.SkillMemory(width=20))      # 18 lines: room for one fact
+    r, _ = drive(m, "add", ["47", "85"], teacher)
+    assert (r["value"], r["learned"], len(r["not_written"])) == ("132", 1, 1)

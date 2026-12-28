@@ -228,12 +228,17 @@ def step_on(memory: SkillMemory, run: dict) -> dict[str, Any]:
             continue
         if report["state"] == "done":
             before = len(memory.refused)
-            for sentence, reply in run["heard"].items():
-                memory.teach(sentence, reply)
-            report.update(steps=run["steps"], learned=len(run["heard"]), not_written=memory.refused[before:])
+            kept = sum(memory.teach(sentence, reply) for sentence, reply in run["heard"].items())
+            report.update(steps=run["steps"], learned=kept, not_written=memory.refused[before:])
         return report
 
 
-def answer(run: dict, sentence: str, reply: str) -> None:
-    """The plug's reply to the question the run paused on. The run goes on from the same line."""
-    run["heard"][sentence] = reply
+def answer(run: dict, report: dict, source) -> str | None:
+    """Ask the source about the question the run paused on. It gets the whole report (question, shape, skill, line, slots) and answers with ``ROW`` numbers,
+    checked by the plug. Returns why there is no usable answer (the run stays paused), or None: the run then goes on from the same line."""
+    plug = Plug(source, ROW, low=0, high=HOLE - 1)
+    row = plug.ask(report)
+    if row is None:
+        return plug.refused or "the source does not know"
+    run["heard"][report["question"]] = unpack_text([int(round(float(x))) for x in row])
+    return None
