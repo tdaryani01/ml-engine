@@ -62,18 +62,24 @@ def test_say_has_its_own_network_and_memories():
     from examples.closed_loop_draw.say_codec import decode, encode
     from examples.closed_loop_draw.speech import Speech
     sp = Speech(70, 28)
-    def round_(label, tokens, code):
-        steps = sp.token_steps(label, tokens, code)
-        outs = []
+    assert sp.guess("hello") is None      # nothing learned: no try
+    def round_(sentence, tokens):
+        steps = sp.token_steps(sentence, tokens)
         while True:
             try:
-                outs.append(next(steps)[1])
+                next(steps)
             except StopIteration as done:
-                return outs[0], done.value
-    for label, text in ((0, "i am a child who is learning"), (1, "draw a circle")):
-        _, (net, out, _) = round_(label, encode(text), None)
-        assert decode(out) == text
-        sp.store(label, encode(text), net, out)
-    tokens, code = sp.names.read(0)
-    _, (_, out, _) = round_(0, tokens, code)
-    assert decode(out) == "i am a child who is learning"
+                return done.value
+    taught = (("who are you?", "i am a child who is learning"), ("make me something round", "draw a circle"), ("circle please", "draw a circle"))
+    for label, (sentence, text) in enumerate(taught):
+        net, out, _ = round_(sentence, encode(text))
+        sp.store(sentence, label, encode(text), net, out)
+    for sentence, text in taught:      # from memory alone
+        assert decode(sp.start(sentence).forward(sp.key(sentence))) == text
+    assert sp.guess("who am i?").shape == (70,)
+
+
+def test_word_key_puts_shared_words_close():
+    from src.closed_loop.word_key import word_key
+    a, b, c = (word_key(t, 64) for t in ("what colour is a cat?", "what colour is a cow?", "how do you add?"))
+    assert a @ b > a @ c and (word_key("take 2 from 5", 64) != word_key("take 5 from 2", 64)).any()

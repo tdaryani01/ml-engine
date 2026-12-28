@@ -43,3 +43,11 @@ class SaySource:
             return None
         d = json.loads(p.read_text())
         return encode(d["say"]) if isinstance(d, dict) and d.get("say") is not None else None
+
+    def verdict(self, name: str) -> tuple[bool, str]:
+        """What the teacher thinks of a try: (was it right, the kind words for the person to read)."""
+        try:
+            d = json.loads((self.folder / f"{name}.json").read_text())
+            return d.get("yes") is True, str(d.get("words") or "")
+        except (OSError, ValueError, AttributeError):
+            return False, ""

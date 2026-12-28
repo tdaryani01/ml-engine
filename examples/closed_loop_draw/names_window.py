@@ -16,7 +16,7 @@ from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
-from examples.closed_loop_draw.say_codec import decode
+from examples.closed_loop_draw.say_codec import decode, encode
 from examples.closed_loop_draw.speech import Speech
 from src.closed_loop.names import Plug
 
@@ -41,10 +41,12 @@ class Talk:
         self.system = System(spec, state, gap, name_width=WIDTH)
         self.plug = Plug(FileDropSource(self.drop), self.system.n_tok)
         self.speech = Speech(self.system.n_tok, gap)      # words have their own network and memories; nothing is drawn for them
+        self.tried: str | None = None      # its own try at the sentence being asked about
         self.saying = self.taught_words = ""      # what it would say now, and the teacher's words (for the person only)
         self.say_plug = Plug(SaySource(self.drop), self.system.n_tok)
+        self.say_source = self.say_plug.source
         self._load(self.system, "names")
-        self._load(self.speech, "reply")
+        self._load(self.speech, "words")
         self.kind, self.ask_name = "draw", ""
         self.word: str | None = None
         self.waiting = False
@@ -65,7 +67,7 @@ class Talk:
         from examples.closed_loop_draw import names_run as R
         z = np.load(p)
         if "project_W" in z:
-            system.project = MemoryModel(system.n_tok, z["project_W"].shape[0], width=R.PROJ_WIDTH, scale=R.PROJ_SCALE, seed=R.SEED + 1, dtype=np.float32, exact=True)
+            system.project = MemoryModel(getattr(system, "key_size", system.n_tok), z["project_W"].shape[0], width=R.PROJ_WIDTH, scale=getattr(system, "proj_scale", R.PROJ_SCALE), seed=R.SEED + 1, dtype=np.float32, exact=True)
         for name, m in self._parts(system):
             m.W[...], m.P[...], m.S[...] = z[name + "_W"], z[name + "_P"], z[name + "_S"]
             m.writes, m.covered = int(z[name + "_writes"]), int(z[name + "_covered"])
@@ -122,8 +124,15 @@ class Talk:
         label = self.system.labels.label("say:" + sentence)
         self.ask_name = f"say-{label}"
         kept = self.speech.names.read(label)
+        self.tried = None
         if kept is None:
-            self._ask(f"what do you say when you hear: {sentence}", f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder.")
+            guess = self.speech.guess(sentence)      # its own try comes first, then the teacher
+            how = f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder."
+            if guess is not None:
+                self.tried = self.saying = decode(guess)
+                self.say("System tries", self.tried or "(nothing)")
+                how = f"It tries: {self.tried or '(nothing)'}\n" + how
+            self._ask(f"what do you say when you hear: {sentence}", how)
         else:
             self.say("System", "I have heard this. Practising what I say from memory.")
             self._begin(label, kept[0], kept[1], taught=False)
@@ -135,12 +144,40 @@ class Talk:
         if not (self.drop / f"{self.ask_name}.json").exists():
             self.say("System", "Waiting for the teacher... (type stop to give up)")
 
+    def _record_try(self, right: bool, answer: str) -> None:
+        with (self.state / "tries.tsv").open("a") as f:
+            f.write(f"{time.strftime('%F %T')}\t{self.word}\t{self.tried}\t{'yes' if right else 'no'}\t{answer}\n")
+        rows = (self.state / "tries.tsv").read_text().splitlines()
+        self.say("System", f"Tries so far: {sum(r.split(chr(9))[3] == 'yes' for r in rows)} right of {len(rows)}.")
+
+    def _kept_try(self, answer: Path, kind_words: str) -> None:
+        """The teacher said yes: the try is the reply, and nothing is taught from the teacher's text."""
+        answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+        (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
+        self.waiting = False
+        try:
+            tokens = encode(self.tried)
+        except ValueError as e:
+            self.say("System", f"The teacher said yes, but that try cannot be kept: {e}. Nothing was stored.")
+            return
+        self.say("Teacher", kind_words or "yes")
+        net = self.speech.start(self.word)
+        label = self.system.labels.label("say:" + self.word)
+        self.speech.store(self.word, label, tokens, net, net.forward(self.speech.key(self.word)))
+        self._save(self.speech, "words")
+        self._record_try(True, self.tried)
+        self.say("System says", self.tried)
+        name = read_name(self.tried)
+        if name is not None:
+            self.say("System", "What I said is something I can do.")
+            self._draw(name)
+
     def _begin(self, label: int, tokens, code, *, taught: bool) -> None:
         self.label, self.tokens, self.teaching = label, tokens, taught
         self.teacher = self._render(tokens) if self.kind == "draw" else None
         if self.kind == "say":
             self.taught_words = decode(tokens)
-        self.steps = (self.system if self.kind == "draw" else self.speech).token_steps(label, tokens, code)
+        self.steps = self.system.token_steps(label, tokens, code) if self.kind == "draw" else self.speech.token_steps(self.word, tokens)
         self.t0 = time.time()
         self.started = False      # no curve of this round yet
 
@@ -161,6 +198,10 @@ class Talk:
             if not answer.exists():
                 return False
             time.sleep(0.5)      # let the writer finish
+            right, kind_words = self.say_source.verdict(self.ask_name) if self.kind == "say" else (False, "")
+            if right and self.tried:
+                self._kept_try(answer, kind_words)
+                return True
             plug = self.plug if self.kind == "draw" else self.say_plug
             tokens = plug.ask(self.ask_name)
             self.waiting = False
@@ -171,6 +212,10 @@ class Talk:
                 answer.rename(answer.with_suffix(f".not_used_{int(time.time())}"))
                 return True
             answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+            if self.kind == "say" and self.tried is not None:
+                if kind_words:
+                    self.say("Teacher", kind_words)
+                self._record_try(False, decode(tokens))
             if self.kind == "draw":
                 self.say("System", "The teacher answered with 14 strokes. Learning to draw them, from a blank start.")
             else:
@@ -204,8 +249,8 @@ class Talk:
                 self._save(self.system, "names")
             else:
                 net, out, curve = done.value
-                self.speech.store(self.label, self.tokens, net, out)
-                self._save(self.speech, "reply")
+                self.speech.store(self.word, self.label, self.tokens, net, out)
+                self._save(self.speech, "words")
             self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
             if self.kind == "say":
                 words = self.saying = decode(out)      # the system's own output, never the teacher's
