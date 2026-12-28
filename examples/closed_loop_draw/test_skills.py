@@ -1,0 +1,117 @@
+"""Skills, step 1. The test teacher answers only the one-column fact it is asked; all the walking is the system's."""
+import json
+import random
+from pathlib import Path
+
+import pytest
+
+from examples.closed_loop_draw.skill_codec import SkillSource, assemble
+from src.closed_loop import skills as S
+
+SKILLS = Path(__file__).parent / "skills"
+KEPT = {(2, 7), (3, 5), (6, 4), (8, 3), (9, 6)}      # the owner's own test sums, never used here
+COLUMNS = [(a, b, c) for a in range(10) for b in range(10) for c in (0, 1) if (a, b) not in KEPT and (b, a) not in KEPT]
+
+
+def column_fact(a: int, b: int, c: int) -> tuple[str, str]:
+    return f"add {a} and {b} carry {c}", f"write {(a + b + c) % 10} carry {(a + b + c) // 10}"
+
+
+def teacher(question: str) -> str:
+    w = question.split()
+    return column_fact(int(w[1]), int(w[3]), int(w[5]))[1]
+
+
+def learned(*names: str, memory: S.SkillMemory | None = None) -> S.SkillMemory:
+    m = memory or S.SkillMemory()
+    for n in names:
+        assert m.learn(n, SkillSource(SKILLS)(n)), m.refused
+    return m
+
+
+def drive(memory, skill, inputs, source=None):
+    """The plug's side: answer what is asked, through saved-and-reloaded run state, until the run ends."""
+    run, asked = S.start(skill, inputs), []
+    while True:
+        r = S.step_on(memory, run)
+        if r["state"] != "ask" or source is None:
+            return r, asked
+        asked.append(r["question"])
+        run = json.loads(json.dumps(run))      # nothing but plain data has to survive the pause
+        S.answer(run, r["question"], source(r["question"]))
+
+
+def unused_sum(rng: random.Random, n: int, m: int) -> tuple[str, str]:
+    """Two numbers of n and m digits whose columns never use a kept pair."""
+    while True:
+        x, y = (str(rng.randrange(10 ** (k - 1) if k > 1 else 0, 10 ** k)) for k in (n, m))
+        width = max(n, m)
+        if not any((int(a), int(b)) in KEPT or (int(b), int(a)) in KEPT for a, b in zip(x.zfill(width), y.zfill(width))):
+            return x, y
+
+
+def test_asks_for_column_facts_as_it_meets_them():
+    m = learned("add")
+    r, asked = drive(m, "add", ["47", "85"], teacher)
+    assert (r["value"], asked) == ("132", ["add 7 and 5 carry 0", "add 4 and 8 carry 1"])
+    assert m.fact("add 7 and 5 carry 0") == "write 2 carry 1" and m.fact("add 1 and 1 carry 0") is None
+
+
+def test_sums_it_never_saw_with_the_source_off():
+    m, rng = learned("add"), random.Random(1)
+    for c in COLUMNS:
+        assert m.teach(*column_fact(*c))
+    pairs = [unused_sum(rng, n, rng.randint(1, n)) for n in (2, 4, 8, 20) for _ in range(5)] + [("999", "1"), ("1", "999")]
+    for x, y in pairs:
+        r, _ = drive(m, "add", [x, y])
+        assert r.get("value") == str(int(x) + int(y)), (x, y, r)
+
+
+def test_a_wrong_line_and_a_wrong_fact_give_the_predicted_wrong_answers():
+    broken = json.loads((SKILLS / "add.skill.json").read_text())
+    broken["lines"][10] = ["if_equal", "c", "[c]", 0]      # back to "carry is 0": every carry is lost, the last one too
+    m = S.SkillMemory()
+    assert m.learn("add", assemble(broken))
+    for x, y, predicted in (("47", "85", "22"), ("999", "1", "990")):
+        assert drive(m, "add", [x, y], teacher)[0]["value"] == predicted
+    m = learned("add")
+    assert m.teach("add 7 and 5 carry 0", "write 3 carry 1")
+    assert drive(m, "add", ["47", "85"], teacher)[0]["value"] == "133"
+
+
+def test_other_skills_need_no_new_move():
+    m = learned("reverse", "command")
+    assert drive(m, "reverse", ["circle"])[0]["value"] == "elcric"
+    assert drive(m, "command", ["back cat"])[0]["value"] == "tac"
+    assert drive(m, "command", ["say cat"])[0]["value"] == "cat"
+
+
+@pytest.mark.parametrize("name, why", [("forever", "safety limit: 10000 moves"), ("grow", "safety limit: a slot")])
+def test_a_run_that_does_not_end_is_stopped_and_reported(name, why):
+    r, _ = drive(learned(name), name, [])
+    assert r["state"] == "failed" and why in r["reason"] and r["skill"] == name and "line" in r and "slots" in r
+
+
+def test_a_reply_that_does_not_fit_stops_the_run_and_nothing_is_kept():
+    m = learned("add")
+    held = m.model.covered
+    r, _ = drive(m, "add", ["47", "85"], lambda q: "write 2 carry 1" if "7 and 5" in q else "banana")
+    assert r["state"] == "failed" and "does not fit" in r["reason"] and (r["skill"], r["line"]) == ("add", 8)
+    assert m.model.covered == held and m.fact("add 7 and 5 carry 0") is None
+
+
+def test_every_stored_line_reads_back_and_an_empty_reply_is_not_nothing():
+    m = learned("add", "reverse", "command")
+    for name in ("add", "reverse", "command"):
+        rows = SkillSource(SKILLS)(name)
+        assert [m.line(name, n) for n in range(len(rows))] == rows and m.line(name, len(rows)) is None
+    assert m.teach("say nothing", "") and m.fact("say nothing") == "" and m.fact("never said") is None
+
+
+def test_a_full_memory_reports_the_refusal_and_keeps_what_it_has():
+    m = S.SkillMemory(width=8)
+    assert all(m.teach(f"s{i}", f"r{i}") for i in range(7))
+    assert not m.teach("s7", "r7") and "full" in m.refused[-1]
+    assert not m.learn("reverse", SkillSource(SKILLS)("reverse")) and m.line("reverse", 0) is None
+    assert m.fact("s7") is None and [m.fact(f"s{i}") for i in range(7)] == [f"r{i}" for i in range(7)]
+    assert m.teach("s0", "new") and m.fact("s0") == "new"

@@ -1,0 +1,1 @@
+{"slots": ["a"], "lines": [["set", "a", "x"], ["put", "a", "a", "back"], ["if_equal", "a", "[a]", 1]]}

@@ -1,0 +1,8 @@
+{"slots": ["text", "verb", "out"],
+ "lines": [
+  ["take", "text", "verb", "word", "front"],
+  ["if_equal", "verb", "back", 3],
+  ["stop", "text"],
+  ["do", "reverse", [["text", 0]], "out"],
+  ["stop", "out"]
+ ]}
