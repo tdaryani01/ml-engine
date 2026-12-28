@@ -244,7 +244,7 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
         if reply is None:
             reply = run["heard"].get(sentence)
         if reply is None:
-            return {"state": "ask", "question": sentence, "shape": "".join(f"[{c - HOLE}]" if c >= HOLE else chr(c) for c in text2),
+            return {"state": "ask", "question": sentence, "shape": "".join("[...]" if c >= HOLE else chr(c) for c in text2),
                     "skill": frame["skill"], "line": frame["line"], "slots": list(slots)}
         for k, v in _fit(text2, reply).items():
             slots[k] = v

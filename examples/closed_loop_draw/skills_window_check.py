@@ -104,6 +104,13 @@ n = len(chat)
 drive(talk, "what colour is a quiet zeppelin?")
 show(n)
 
+print("== a sentence of the same shape that is not about numbers")
+n = len(chat)
+talk.heard("what's red plus blue?")
+while talk.waiting:
+    reply(talk, {"dont_know": True})
+show(n)
+
 print("== a second sentence while a run waits (empty skill memory, so that it has to ask)")
 kept, talk.skills = talk.skills, S.SkillMemory()
 add = skill("add")

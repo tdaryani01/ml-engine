@@ -13,12 +13,17 @@ from pathlib import Path
 from src.closed_loop import skills as S
 
 
+def _plain(text: str) -> list[int]:
+    """Characters as numbers. From ``HOLE`` up a number means a slot, so such a character ("x" as a times sign, an accented letter) is refused."""
+    if any(ord(c) >= S.HOLE for c in text):
+        raise ValueError(f"not plain text: {text!r}")
+    return [ord(c) for c in text]
+
+
 def _text(text: str, slots: list[str]) -> list[int]:
     cells: list[int] = []
     for i, part in enumerate(re.split(r"\[(\w+)\]", text)):
-        cells += [S.HOLE + slots.index(part)] if i % 2 else [ord(c) for c in part]
-    if any(c >= S.NO_SLOT for c in cells):
-        raise ValueError(f"not plain text: {text!r}")
+        cells += [S.HOLE + slots.index(part)] if i % 2 else _plain(part)
     return cells
 
 
@@ -56,7 +61,7 @@ def assemble(skill: dict) -> list[list[int]]:
 
 def assemble_shapes(skill: dict, name: str) -> list[list[int]]:
     """{"shapes": ["what's [x] plus [y]?"]}: a hole is named by the slot it fills."""
-    return [S.pack([0], [ord(ch) for ch in name], _text(s.lower(), skill["slots"])) for s in skill.get("shapes", [])]
+    return [S.pack([0], _plain(name), _text(s.lower(), skill["slots"])) for s in skill.get("shapes", [])]
 
 
 class SkillSource:

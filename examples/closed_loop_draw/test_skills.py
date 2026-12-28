@@ -185,3 +185,16 @@ def test_skills_shapes_and_facts_survive_a_save_and_load(tmp_path):
     again = S.SkillMemory()
     again.load(tmp_path / "skills.npz")
     assert S.match(again, "what's 47 plus 85?") and drive(again, "add", ["47", "85"])[0]["value"] == "132"
+
+
+def test_a_character_that_would_read_as_a_slot_is_refused():
+    for skill in ({"slots": ["x", "y"], "shapes": ["[x] \u00d7 [y]"]},):
+        with pytest.raises(ValueError, match="not plain text"):
+            assemble_shapes(skill, "times")
+    with pytest.raises(ValueError, match="not plain text"):
+        assemble({"slots": ["a"], "lines": [["set", "a", "caf\u00e9"]]})
+
+
+def test_the_reply_shape_in_a_question_shows_no_slot_numbers():
+    r = S.step_on(learned("add"), S.start("add", ["47", "85"]))
+    assert r["shape"] == "write [...] carry [...]"
