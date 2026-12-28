@@ -31,10 +31,10 @@ out["column facts asked in all"] = asked_all
 out["memory used after"] = f"{m.model.covered}/{m.model.width}"
 out["refused"] = m.refused
 
-full = learned("add", "reverse", "command", "forever", "grow")
+full = learned("add", "reverse", "command", "pair", "forever", "grow")
 for c in COLUMNS:
     full.teach(*column_fact(*c))
-out["all skills + all 180 facts"] = {"used": f"{full.model.covered}/{full.model.width}", "refused": full.refused,
+out["six skills + all 180 facts"] = {"used": f"{full.model.covered}/{full.model.width}", "refused": full.refused,
                                     "facts read back": sum(full.fact(column_fact(*c)[0]) == column_fact(*c)[1] for c in COLUMNS)}
 if len(sys.argv) > 1:
     Path(sys.argv[1]).write_text(json.dumps(out, indent=1))

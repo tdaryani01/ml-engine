@@ -140,3 +140,12 @@ def test_only_facts_really_written_are_counted():
     m = learned("add", memory=S.SkillMemory(width=20))      # 18 lines: room for one fact
     r, _ = drive(m, "add", ["47", "85"], teacher)
     assert (r["value"], r["learned"], len(r["not_written"])) == ("132", 1, 1)
+
+
+def test_a_pause_inside_a_called_skill_resumes_there():
+    m = learned("add", "pair")
+    r, asked = drive(m, "pair", ["47 85"], teacher)
+    assert (r["value"], len(asked)) == ("132", 2)
+    run = S.start("pair", ["47 85"])
+    first = S.step_on(learned("add", "pair"), run)
+    assert (first["skill"], first["line"], len(run["stack"])) == ("add", 8, 2)
