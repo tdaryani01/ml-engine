@@ -284,7 +284,11 @@ def window(talk: Talk, lines: list, log) -> None:
     button.pack(side="right", padx=(6, 0))
     entry = tk.Entry(bar, font=("TkDefaultFont", 14), bg="#fffbe6", relief="solid", borderwidth=2)
     entry.pack(side="left", fill="x", expand=True, ipady=6)
-    chat = tk.Text(left, wrap="word", width=58, height=8, state="disabled", font=("TkDefaultFont", 11))
+    chat = tk.Text(left, wrap="word", width=52, height=8, state="disabled", font=("TkDefaultFont", 15), bg="white", padx=8, pady=6)
+    for tag, colour, back in (("you", "#0b3d91", "#e3edff"), ("child", "#0f5b1e", "#e4f6e0"), ("teacher", "#8a3b00", "#ffeeda")):
+        chat.tag_configure(tag, foreground=colour, background=back, lmargin1=6, lmargin2=24, spacing1=6, spacing3=6)
+    chat.tag_configure("system", foreground="#6b6b6b", font=("TkDefaultFont", 11), lmargin1=24, lmargin2=36)      # the workings: small and grey
+    chat.tag_configure("name", font=("TkDefaultFont", 15, "bold"))
     chat.pack(side="top", fill="both", expand=True)
     chat.bind("<ButtonRelease-1>", lambda _: entry.focus_set())
     names = tk.StringVar()
@@ -305,7 +309,10 @@ def window(talk: Talk, lines: list, log) -> None:
     def show() -> None:
         chat.configure(state="normal")
         for who, text in lines[shown[0]:]:
-            chat.insert("end", f"{who}: {text}\n")
+            tag = "you" if who == "You" else "teacher" if who.startswith("Teacher") else "child" if who in ("System says", "System tries") else "system"
+            chat.insert("end", f"{who}: {text}\n", tag)
+            if tag != "system":
+                chat.tag_add("name", f"end-{len(who) + len(text) + 4}c", f"end-{len(text) + 4}c")
         shown[0] = len(lines)
         chat.configure(state="disabled"); chat.see("end")
         names.set("Names taught: " + (", ".join(talk.taught()) or "none yet"))
