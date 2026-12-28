@@ -195,6 +195,12 @@ class SoftCanvasEnv:
         return None
 
 
+def require_scorable(goal: Any) -> None:
+    """A round with nothing to score against would score 0, which reads as reached: refuse it. A goal is scorable by a picture (``target``) or by tokens (``tokens``)."""
+    if goal is None or (getattr(goal, "target", goal) is None and getattr(goal, "tokens", None) is None):
+        raise ValueError("nothing to score: the goal has neither a target picture nor tokens")
+
+
 class CanvasReconstructionLoss:
     """
     Terminal canvas↔target loss (shape-agnostic; no L/R/quad splits).
@@ -510,6 +516,7 @@ class CanvasReconstructionLoss:
 
     def step_loss(self, obs: np.ndarray, goal: Any, t: int) -> float:
         """LossEvaluator: ``goal`` is a raw target or a composite with ``.target``."""
+        require_scorable(goal)
         if not self._is_scored(t):
             return 0.0
         _tgt = self._as_target(goal)
@@ -526,6 +533,7 @@ class CanvasReconstructionLoss:
         return float(total)
 
     def step_obs_grad(self, obs: np.ndarray, goal: Any, t: int) -> np.ndarray:
+        require_scorable(goal)
         if not self._is_scored(t):
             return np.zeros_like(obs, dtype=np.float32)
         _tgt = self._as_target(goal)

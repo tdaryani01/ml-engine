@@ -32,3 +32,16 @@ class DrawGoal:
 
 
 __all__ = ["DrawGoal"]
+
+
+@dataclass(frozen=True)
+class TokenGoal:
+    """A goal given as tokens: what the actor's outputs should be, (B, steps, numbers per step). No picture, so the actor gets no picture summary."""
+
+    command_ids: np.ndarray
+    tokens: np.ndarray
+    target: None = None
+
+    @property
+    def batch_size(self) -> int:
+        return int(np.asarray(self.command_ids).reshape(-1).shape[0])
