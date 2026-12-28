@@ -79,7 +79,7 @@ class Talk:
         from examples.closed_loop_draw import names_run as R
         z = np.load(p)
         if "project_W" in z:
-            system.project = MemoryModel(getattr(system, "key_size", system.n_tok), z["project_W"].shape[0], width=R.PROJ_WIDTH, scale=getattr(system, "proj_scale", R.PROJ_SCALE), seed=R.SEED + 1, dtype=np.float32, exact=True)
+            system.project = MemoryModel(getattr(system, "key_size", system.n_tok), z["project_W"].shape[0], width=z["project_P"].shape[0], scale=getattr(system, "proj_scale", R.PROJ_SCALE), seed=R.SEED + 1, dtype=np.float32, exact=True)
         for name, m in self._parts(system):
             m.W[...], m.P[...], m.S[...] = z[name + "_W"], z[name + "_P"], z[name + "_S"]
             m.writes, m.covered = int(z[name + "_writes"]), int(z[name + "_covered"])

@@ -10,7 +10,7 @@ from src.closed_loop.names import NameMemory
 from src.closed_loop.reply_net import ReplyNet
 from src.closed_loop.word_key import word_key
 
-D_KEY, D_HIDDEN, SEED, WIDTH, PROJ_SCALE = 64, 128, 1, 1024, 2.0      # picked numbers, not measured well
+D_KEY, D_HIDDEN, SEED, WIDTH, PROJ_SCALE = 64, 128, 1, 2048, 2.0      # picked numbers, not measured well; WIDTH = how many sentences it holds
 
 
 class Speech:
