@@ -59,6 +59,7 @@ class Talk:
         self.asked: dict = {}
         self.choices: list = []
         self.told = self.run_number = 0
+        self.unknown: list[str] = []      # words of typed sentences whose meaning it has not asked about yet
         self.kind, self.ask_name = "draw", ""
         self.word: str | None = None
         self.waiting = False
@@ -91,6 +92,17 @@ class Talk:
         tmp = self.state / f"{stem}.tmp.npz"
         np.savez(tmp, **out)
         os.replace(tmp, self.state / f"{stem}.npz")
+
+    # -- words ------------------------------------------------------------------------------------------------------------------------------
+    def _known(self, sentence: str) -> bool:
+        label = self.system.labels.words.get("say:" + sentence)
+        return label is not None and self.speech.names.read(label) is not None
+
+    def _note_words(self, sentence: str) -> None:
+        """Every word with a letter in it (numbers are not asked about), once; the list of what is known is the memory itself."""
+        for w in S.words(sentence):
+            if any(c.isalpha() for c in w) and w not in self.unknown and not self._known(f"what does {w} mean?"):
+                self.unknown.append(w)
 
     # -- skills -------------------------------------------------------------------------------------------------------------------------------
     def _route(self, sentence: str) -> bool:
@@ -219,6 +231,7 @@ class Talk:
         self.say("You", sentence)
         if sentence.strip().lower() == "stop" and self.waiting:
             self.waiting, self.run = False, None
+            self.unknown.clear()
             (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
             self.say("System", f"I stopped waiting for \"{self.word}\". Nothing was stored.")
             return
@@ -230,6 +243,7 @@ class Talk:
         word = read_name(sentence)
         if word is None:
             said = " ".join(sentence.lower().split())
+            self._note_words(said)
             if not self._route(said):
                 self._answer(said)
         else:
@@ -323,6 +337,14 @@ class Talk:
 
     def tick(self) -> bool:
         """One piece of work. True when the screen should be redrawn."""
+        if not self.busy and self.unknown:      # the sentence is dealt with: now the words in it
+            w = self.unknown.pop(0)
+            question = f"what does {w} mean?"
+            if self._known(question):
+                return False
+            self.say("System", f"I have not asked what \"{w}\" means.")
+            self._answer(question)
+            return True
         if self.waiting:
             answer = self.drop / f"{self.ask_name}.json"
             if not answer.exists():
