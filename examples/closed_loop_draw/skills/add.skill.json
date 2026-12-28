@@ -1,0 +1,21 @@
+{"slots": ["x", "y", "c", "a", "b", "d", "r"],
+ "lines": [
+  ["set", "c", "0"],
+  ["if_empty", "x", 3],
+  ["if_equal", "c", "[c]", 4],
+  ["if_empty", "y", 11],
+  ["take", "x", "a", "char", "back"],
+  ["take", "y", "b", "char", "back"],
+  ["if_empty", "a", 14],
+  ["if_empty", "b", 16],
+  ["recall", "add [a] and [b] carry [c]", "write [d] carry [c]"],
+  ["put", "d", "r", "front"],
+  ["if_equal", "c", "[c]", 1],
+  ["if_equal", "c", "0", 13],
+  ["put", "c", "r", "front"],
+  ["stop", "r"],
+  ["set", "a", "0"],
+  ["if_equal", "c", "[c]", 7],
+  ["set", "b", "0"],
+  ["if_equal", "c", "[c]", 8]
+ ]}
