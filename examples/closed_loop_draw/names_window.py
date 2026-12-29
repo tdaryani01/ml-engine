@@ -655,7 +655,7 @@ def window(talk: Talk, lines: list, log) -> None:
     words.pack(anchor="w", fill="x", pady=(6, 0))
     fig = Figure(figsize=(5.8, 3.4), dpi=100)
     ims = []
-    for i, title in enumerate(("What the network draws now", "The teacher's (only for you)")):
+    for i, title in enumerate(("What the network draws now", "What it is learning (only for you)")):
         ax = fig.add_subplot(1, 2, i + 1)
         ax.set_title(title, fontsize=10); ax.set_xticks([]); ax.set_yticks([])
         ims.append(ax.imshow(np.zeros((SHOWN, SHOWN)), cmap="gray", vmin=0, vmax=1, interpolation="antialiased"))

@@ -41,21 +41,39 @@ def picture(tok):      # small blurred picture, only to compare sketches with ea
         im = np.maximum(im, np.exp(-((x - x0 - t * vx) ** 2 + (y - y0 - t * vy) ** 2) / 0.02))
     im = im - im.mean(); return im.ravel() / (np.linalg.norm(im) or 1)
 
-def usual(path):
-    """The sketch most like the others of the same thing."""
+def candidates(path, n: int = 8):
+    """[(key, 70 numbers)]: of the most usual sketches, those that lose least when cut to 14 pieces."""
     got = []
     with open(path) as f:
         for line in f:
             d = json.loads(line)
-            if d.get("recognized"): got.append((fit(d["drawing"]), d["drawing"]))
-            if len(got) == LOOK: break
-    P = np.stack([picture(t) for t, _ in got]); typical = np.argsort(-(P @ P.T).sum(1))[:60]      # the most usual 60 (picked)
+            if d.get("recognized"):
+                got.append((fit(d["drawing"]), d["drawing"], str(d.get("key_id"))))
+            if len(got) == LOOK:
+                break
+    P = np.stack([picture(t) for t, _, _ in got])
+    typical = np.argsort(-(P @ P.T).sum(1))[:60]      # the most usual 60 (picked)
+
     def lost(i):      # how much of the person's picture the 14 pieces no longer show
         pens = [np.array(q, float).T for q in got[i][1]]
-        pts = np.concatenate(pens); lo, hi = pts.min(0), pts.max(0); k = 1.9 / max((hi - lo).max(), 1)
+        pts = np.concatenate(pens)
+        lo, hi = pts.min(0), pts.max(0)
+        k = 1.9 / max((hi - lo).max(), 1)
         full = [[*((q[j] - (lo + hi) / 2) * k), *((q[j + 1] - (lo + hi) / 2) * k), 1] for q in pens for j in range(len(q) - 1)]
         return 1 - float(picture(full) @ P[i])
-    return got[min(typical, key=lost)]
+
+    return [(got[i][2], got[i][0]) for i in sorted(typical, key=lost)[:n]]
+
+
+def chosen(path, key: str):
+    """The sketch someone picked by looking, or None."""
+    with open(path) as f:
+        for line in f:
+            if key in line:
+                d = json.loads(line)
+                if str(d.get("key_id")) == key:
+                    return fit(d["drawing"])
+    return None
 
 
 def find(folder, word: str):
@@ -63,4 +81,9 @@ def find(folder, word: str):
     if folder is None or not re.fullmatch(r"[a-z]+( [a-z]+)*", word):
         return None
     path = Path(folder) / (word.replace(" ", "_") + ".ndjson")
-    return usual(path)[0].reshape(-1) if path.is_file() else None
+    if not path.is_file():
+        return None
+    picks = Path(folder) / "picks.json"      # {name: key_id}, chosen by eye; without one, the first candidate
+    key = json.loads(picks.read_text()).get(word) if picks.is_file() else None
+    tok = chosen(path, key) if key else None
+    return (candidates(path, 1)[0][1] if tok is None else tok).reshape(-1)
