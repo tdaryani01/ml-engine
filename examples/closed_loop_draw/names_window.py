@@ -17,6 +17,7 @@ import numpy as np
 
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
+from examples.closed_loop_draw import number_game as G
 from examples.closed_loop_draw import sketches as K
 from examples.closed_loop_draw.env import SoftCanvasEnv
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
@@ -37,6 +38,11 @@ REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)
 
 
 REDRAW = re.compile(r"^\s*redraw\s+(?:(?:a|an|the)\s+)?([a-z][a-z ]*?)\s*[.!]?\s*$", re.IGNORECASE)
+
+
+PLAY = re.compile(r"^\s*(?:play |let's play )?(?:guess (?:my|a|the) number|the number game)\s*[.!]?\s*$", re.IGNORECASE)
+PRACTISE = re.compile(r"^\s*practi[cs]e (?:the )?number game\s*[.!]?\s*$", re.IGNORECASE)
+PRACTICE_GAMES = 500      # picked: games against itself per "practise"
 
 
 def read_name(sentence: str) -> str | None:
@@ -93,6 +99,10 @@ class Talk:
         self.steps = None
         self.canvas = self.teacher = None
         self.sketches: Path | None = None      # folder of people's sketches, one file a thing
+        self.guesser = G.Guesser(state / "game_guess.npz")
+        self.game: tuple | None = None      # (lowest, highest, place guessed, guesses made) while a person holds the number
+        self.game_on = state / "game_on"      # tells whoever types lessons to wait
+        self.game_on.unlink(missing_ok=True)
 
     # -- kept across restarts: the matrices only, plus the word <-> label table beside the plug
     def _parts(self, system):
@@ -422,6 +432,8 @@ class Talk:
             return
         if not sentence.strip():
             return
+        if self._game(sentence):
+            return
         redo = REDRAW.match(sentence)
         if redo:
             self._draw(" ".join(redo.group(1).lower().split()), again=True)
@@ -436,6 +448,52 @@ class Talk:
                 self._answer(said)
         else:
             self._draw(word)
+
+    def _game(self, sentence: str) -> bool:
+        answer = sentence.strip().lower().rstrip(".!")
+        if self.game and answer in ("higher", "lower", "yes", "stop"):
+            low, high, place, made = self.game
+            left, guess = high - low + 1, low + place
+            if answer == "stop":
+                self._end_game("We stopped the game.")
+            elif answer == "yes":
+                self.guesser.learn(left, place, 0)
+                self.guesser.games += 1
+                self.guesser.save()
+                self._end_game(f"Got it: {guess}, in {made} tries.")
+            else:
+                low, high = G.Guesser.narrowed(low, high, guess, answer)
+                if low > high:
+                    self._end_game("No number is left that fits those answers. Let us start again.")
+                else:
+                    self.guesser.learn(left, place, high - low + 1)
+                    self._guess(low, high, made + 1)
+            return True
+        if PRACTISE.match(sentence):
+            rng = np.random.default_rng(self.guesser.games)
+            self.guesser.rng = np.random.default_rng(self.guesser.games + 1)
+            for _ in range(PRACTICE_GAMES):
+                self.guesser.play(int(rng.integers(G.LOW, G.HIGH + 1)))
+            self.guesser.save()
+            average, worst = self.guesser.measure()
+            self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {G.LOW + self.guesser.place(G.N)}.")
+            return True
+        if PLAY.match(sentence):
+            self.say("System", f"Think of a number from {G.LOW} to {G.HIGH}. After each guess say higher, lower or yes.")
+            self._guess(G.LOW, G.HIGH, 1)
+            return True
+        return False
+
+    def _guess(self, low: int, high: int, made: int) -> None:
+        place = self.guesser.place(high - low + 1)
+        self.game = (low, high, place, made)
+        self.game_on.touch()
+        self.say("System says", f"Guess {made}: {low + place}?")
+
+    def _end_game(self, words: str) -> None:
+        self.game = None
+        self.game_on.unlink(missing_ok=True)
+        self.say("System", words)
 
     def _draw(self, word: str, *, again: bool = False) -> None:
         self.kind, self.word, self.ask_name = "draw", word, word
