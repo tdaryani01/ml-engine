@@ -46,6 +46,11 @@ PRACTISE = re.compile(r"^\s*practi[cs]e (?:the )?number game\s*[.!]?\s*$", re.IG
 PRACTICE_GAMES = 500      # picked: games against itself per "practise"
 
 
+ROOT = re.compile(r"^\s*(?:(?:what is|find) the square root of|what number times itself is)\s+(\d{1,7})\s*[?.!]?\s*$", re.IGNORECASE)
+ROOT_TRIES = 50      # picked: a way that has not found it by then is given up
+FOR_HINTS = "what to use when told too big or too small"
+
+
 def read_name(sentence: str) -> str | None:
     """Only "draw [a|an|the] <name>". The name is the rest of the sentence, lower case, as one exact label."""
     m = REQUEST.match(sentence)
@@ -436,6 +441,10 @@ class Talk:
             return
         if self._game(sentence):
             return
+        root = ROOT.match(sentence)
+        if root:
+            self._solve(int(root.group(1)))
+            return
         redo = REDRAW.match(sentence)
         if redo:
             self._draw(" ".join(redo.group(1).lower().split()), again=True)
@@ -537,6 +546,60 @@ class Talk:
             first = str(report.get("value") or "").split(" ")[0] if report["state"] == "done" else ""
             self.sums[op, a, b] = int(first) if first.isdigit() else None
         return self.sums[op, a, b]
+
+    def _hinted(self, skill: str, big_lowers_top: bool, target: int) -> tuple[list[str], str | None]:
+        """One way of hunting the number: ``skill`` picks each try from the two ends. The only thing heard back is "too big" or "too small"."""
+        low, high, tries = 0, target, []
+        while len(tries) < ROOT_TRIES:
+            x = self._calc(skill, low, high)
+            if x is None or not low <= x <= high:
+                return tries, f"it gave no number between {low} and {high}"
+            if x * x == target:      # the world answering, not the system
+                return tries + [f"{x}  (it can be {low} to {high})  -> right"], None
+            heard = "too big" if x * x > target else "too small"
+            tries.append(f"{x}  (it can be {low} to {high})  -> {heard}")
+            if (heard == "too big") == big_lowers_top:
+                high = x - 1
+            else:
+                low = x + 1
+            if low > high:
+                return tries, "no number was left to try"
+        return tries, f"still not there after {ROOT_TRIES} tries"
+
+    def _solve(self, target: int) -> None:
+        self.sums = {}
+        known = self.skills.fact(FOR_HINTS)
+        two = []      # every skill it holds whose sentence takes two things
+        for name, cells in self.skills.shapes():
+            if sum(c >= 128 for c in cells) == 2 and name not in two:
+                two.append(name)
+        if known:
+            self.say("System", f"Last time \"{known}\" worked for this kind of problem, so I start with it.")
+            two = [known]
+        else:
+            self.say("System", f"I have no skill for this. I will try each skill of mine that takes two things as the way to pick my next try: {', '.join(two)}.")
+        best = None
+        for skill in two:
+            results = [(self._hinted(skill, way, target), way) for way in (True, False)]      # which end "too big" moves is not told
+            solved = [(len(t), way, t) for (t, why), way in results if why is None]
+            if not solved:
+                (tries, why), _ = max(results, key=lambda r: len(r[0][0]))
+                self.say("System", f"  {skill}: no good ({why}).")
+                continue
+            n, way, tries = min(solved)
+            self.say("System", f"  {skill}: found it in {n} tries, taking \"too big\" to mean it is {'lower' if way else 'higher'}.")
+            if best is None or n < best[0]:
+                best = (n, skill, tries)
+        if best is None:
+            self.say("System", f"None of my skills found a whole number that times itself is {target}.")
+            return
+        n, skill, tries = best
+        for i, line in enumerate(tries, 1):
+            self.say("System", f"  Try {i}: {line}")
+        self.say("System says", tries[-1].split()[0])
+        if not known and self.skills.teach(FOR_HINTS, skill):
+            self.skills.save(self.state / "skills.npz")
+            self.say("System", f"I will remember that \"{skill}\" is what to use when I am only told too big or too small.")
 
     def _show_rule(self) -> None:
         """A game on a range it never practised, every guess from the saved skill."""
