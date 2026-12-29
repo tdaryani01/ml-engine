@@ -27,6 +27,7 @@ from examples.closed_loop_draw.say_codec import decode, encode
 from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from src.closed_loop.word_company import WordCompany
 from examples.closed_loop_draw.speech import Speech
+from src.closed_loop import compose as C
 from src.closed_loop import nudge as N
 from src.closed_loop import skills as S
 from src.closed_loop.found import Found
@@ -252,6 +253,20 @@ class Talk:
             self.say("System", f"{said}: {skill['shapes'][0]}")
         else:
             self.say("System", f"Not saved: {memory.refused[-1] if memory.refused else 'no room'}")
+
+    def _learn_to_say(self, sentence: str, reply: str) -> None:
+        """Two taught replies of the same make: keep how to build them, as a skill."""
+        if S.match(self.skills, sentence):
+            return
+        skill = C.learn(sentence, reply, dict(self.held()))
+        if skill is None:
+            return
+        lines, shapes = assemble({"slots": skill["slots"], "lines": skill["lines"]}), assemble_shapes(skill, skill["skill"])
+        if self.skills.learn(skill["skill"], lines) and all([self.skills.learn_shape(row) for row in shapes]):
+            self.skills.save(self.state / "skills.npz")
+            self.say("System", f"Two sentences of one make: I kept how to build it for {skill['shapes'][0]}")
+        else:
+            self.say("System", f"Not saved: {self.skills.refused[-1] if self.skills.refused else 'no room'}")
 
     # -- skills -------------------------------------------------------------------------------------------------------------------------------
     def _route(self, sentence: str) -> bool:
@@ -903,6 +918,7 @@ class Talk:
                 self._save(self.speech, "words")
                 if self.teaching:
                     self._company_add(self.word, decode(out))
+                    self._learn_to_say(self.word, decode(out))
             self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
             if self.kind == "say":
                 words = self.saying = decode(out)      # the system's own output, never the teacher's
