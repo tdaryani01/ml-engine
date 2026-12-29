@@ -514,11 +514,13 @@ class Talk:
 
     def _find_rule(self, as_good_as: float) -> None:
         self.say("System", "My practice has stopped changing. Looking for a rule that does as well, using what I can already do.")
-        found = R.search(as_good_as, G.LOW, G.HIGH, learned=self.guesser.place)
+        self.sums, started = {}, time.time()
+        found = R.search(as_good_as, G.LOW, G.HIGH, learned=self.guesser.place, calc=self._calc)      # every sum is done by its own skills
         if found is None:
             self.say("System", "I found no short rule yet.")
             return
         formula, average = found
+        self.say("System", f"I tried the formulas with my own add, subtract and divide: {len(self.sums)} different sums, {time.time() - started:.0f} s.")
         skill = R.as_skill(formula)
         if not (self.skills.learn(skill["skill"], assemble({"slots": skill["slots"], "lines": skill["lines"]}))
                 and all(self.skills.learn_shape(row) for row in assemble_shapes(skill, skill["skill"]))):
@@ -527,6 +529,14 @@ class Talk:
         self.skills.save(self.state / "skills.npz")
         self.say("System", f"I found one: guess {R.words(formula)}, {average:.2f} tries on average. I saved it as my own skill \"guess\".")
         self._show_rule()
+
+    def _calc(self, op: str, a: int, b: int) -> int | None:
+        """One sum done by the system's own skill, run by the skill machine; the same sum is not worked twice within a search."""
+        if (op, a, b) not in self.sums:
+            report = S.step_on(self.skills, S.start(op, [str(a), str(b)]))
+            first = str(report.get("value") or "").split(" ")[0] if report["state"] == "done" else ""
+            self.sums[op, a, b] = int(first) if first.isdigit() else None
+        return self.sums[op, a, b]
 
     def _show_rule(self) -> None:
         """A game on a range it never practised, every guess from the saved skill."""

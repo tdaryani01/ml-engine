@@ -56,6 +56,7 @@ class SkillMemory:
     def __init__(self, *, width: int = WIDTH) -> None:
         self.model = MemoryModel(D_KEY, ROW, width=width, scale=SCALE, seed=7, exact=True)
         self.refused: list[str] = []      # every write that did not happen, and why
+        self._seen: dict[str, list[int] | None] = {}      # reads since the last write: the memory answers the same until then
         self.found = None      # what was worked out from these items (src/closed_loop/found.py): told when one is taught, and what a run used
 
     @staticmethod
@@ -69,8 +70,11 @@ class SkillMemory:
         return self.model.width - 1 - self.model.covered
 
     def _read(self, name: str) -> list[int] | None:
-        v = self._key(name)
-        return [int(round(float(x))) for x in self.model.read(v)] if self.model.writes and self.model.covers(v) else None
+        if name not in self._seen:
+            v = self._key(name)
+            self._seen[name] = [int(round(float(x))) for x in self.model.read(v)] if self.model.writes and self.model.covers(v) else None
+        row = self._seen[name]
+        return None if row is None else list(row)
 
     def _write(self, name: str, row: list[int]) -> bool:
         v = self._key(name)
@@ -78,6 +82,7 @@ class SkillMemory:
         if new and self.room() < 1:
             self.refused.append(f"memory is full ({self.model.covered} of {self.model.width}): {name!r} not written")
             return False
+        self._seen.clear()
         if not self.model.write(v, np.asarray(row, dtype=np.float64)):
             self.refused.append(f"the memory refused {name!r}")
             return False
@@ -123,6 +128,7 @@ class SkillMemory:
             z, m = np.load(path), self.model
             m.W[...], m.P[...], m.S[...] = z["W"], z["P"], z["S"]
             m.writes, m.covered = int(z["writes"]), int(z["covered"])
+            self._seen.clear()
 
     def line(self, skill: str, n: int) -> list[int] | None:
         return self._read(f"line\0{skill}\0{n}")
