@@ -120,8 +120,8 @@ class Talk:
     def _note_words(self, sentence: str) -> None:
         """Every word with a letter in it (numbers are not asked about), once; the list of what is known is the memory itself."""
         for w in S.words(sentence):
-            if any(c.isalpha() for c in w) and w not in self.unknown and not self._known(f"what does {w} mean?"):
-                self.unknown.append(w)
+            if any(c.isalpha() for c in w):
+                self.unknown += [q for q in (f"what does {w} mean?", f"what means the same as {w}?") if q not in self.unknown and self._lookup(q) is None]
 
     # -- likeness -----------------------------------------------------------------------------------------------------------------------------
     def held(self) -> list[tuple[str, str]]:
@@ -446,6 +446,12 @@ class Talk:
         self.ask_name = f"say-{label}"
         kept = self.speech.names.read(label)
         self.tried = None
+        fact = self.skills.fact(sentence) if kept is None else None
+        if fact is not None:      # told while working something else out: it is not asked twice
+            self.saying = fact
+            self.say("System", f"  I remember: {sentence} -> {fact}")
+            self.say("System says", fact)
+            return
         if kept is None:
             guess = self.speech.guess(sentence)      # its own try comes first, then the teacher
             how = f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder."
@@ -516,11 +522,10 @@ class Talk:
     def tick(self) -> bool:
         """One piece of work. True when the screen should be redrawn."""
         if not self.busy and self.unknown:      # the sentence is dealt with: now the words in it
-            w = self.unknown.pop(0)
-            question = f"what does {w} mean?"
-            if self._known(question):
+            question = self.unknown.pop(0)
+            if self._lookup(question) is not None:
                 return False
-            self.say("System", f"I have not asked what \"{w}\" means.")
+            self.say("System", f"I have not asked: {question}")
             self._answer(question)
             return True
         if self.waiting:

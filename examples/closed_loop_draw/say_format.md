@@ -26,6 +26,10 @@ Do not hand over the answer when it can be reached from things it already rememb
 - Questions that need a choice ("is ice hot?") cannot be walked this way yet: answer them as usual.
 - Two sentences of one kind nudged the same way (only the word changed) teach it the method, so use the same nudges for the same kind of sentence.
 
+## "what means the same as X?"
+
+Answer the words that can stand in for X, space separated (tiny: `small little`), or `nothing`. Only words that mean the same thing: "shallow" is small in depth only, so it is not the same as "small".
+
 ## Teaching a method instead of an answer
 
 If what was heard is one of a family that is worked out by the same method (any two numbers added, say), you may answer with the method as a

@@ -29,7 +29,8 @@ FACTS = {"what is ice usually?": "hard cold", "what is the opposite of hot?": "c
          "what kind of thing is dog?": "animal", "what kind of thing is animal?": "thing", "what kind of thing is thing?": "nothing",
          "what is animal never?": "plant tool", "what is dog never?": "nothing", "what is thing never?": "nothing", "what is rose never?": "nothing",
          "what kind of thing is rose?": "flower", "what kind of thing is flower?": "plant", "what kind of thing is plant?": "thing", "what is flower never?": "nothing",
-         "what is plant never?": "animal"}
+         "what is plant never?": "animal",
+         **{f"what means the same as {w}?": "nothing" for w in ("cold", "hot", "wet", "dim")}}
 
 
 def test_is_walks_facts_to_yes_and_no_and_otherwise_asks_the_whole_question():
@@ -53,6 +54,16 @@ def test_kind_walks_up_and_a_missing_fact_is_a_one_word_gap():
     assert (r["question"], word, S.filled(text, "dog")) == ("what kind of thing is cat?", "cat", "what kind of thing is dog?")
 
 
+def test_a_word_that_means_the_same_counts_and_one_that_only_comes_near_does_not():
+    m = memory(FACTS)
+    m.teach("what is mouse usually?", "small grey")
+    m.teach("what means the same as tiny?", "little small")
+    assert walk(m, "is mouse tiny?")["value"] == "yes"
+    m.teach("what means the same as shallow?", "nothing")
+    m.teach("what is the opposite of shallow?", "deep")
+    assert walk(m, "is mouse shallow?")["question"] == "is mouse shallow?"      # not known either way, so it asks
+
+
 def test_opposites_are_a_list():
     m = memory(FACTS)
     m.teach("what is the opposite of dim?", "bright dark")
@@ -73,5 +84,6 @@ def test_two_facts_that_are_nothing_never_make_an_answer():
     m = memory(FACTS)
     m.teach("what is glass usually?", "nothing")
     m.teach("what is the opposite of clear?", "nothing")
+    m.teach("what means the same as clear?", "nothing")
     r = walk(m, "is glass clear?")
     assert r["state"] == "ask" and r["question"] == "is glass clear?"

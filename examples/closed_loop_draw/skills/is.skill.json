@@ -1,124 +1,36 @@
 {
  "skill": "is",
- "slots": [
-  "x",
-  "y",
-  "list",
-  "w",
-  "o",
-  "ops"
- ],
- "shapes": [
-  "is [x] [y]?"
- ],
+ "slots": ["x", "y", "list", "w", "o", "ops", "syns", "z"],
+ "shapes": ["is [x] [y]?"],
  "lines": [
-  [
-   "recall",
-   "what is [x] usually?",
-   "[list]"
-  ],
-  [
-   "take",
-   "list",
-   "w",
-   "word",
-   "front"
-  ],
-  [
-   "if_empty",
-   "w",
-   5
-  ],
-  [
-   "if_equal",
-   "w",
-   "[y]",
-   16
-  ],
-  [
-   "if_equal",
-   "w",
-   "[w]",
-   1
-  ],
-  [
-   "recall",
-   "what is the opposite of [y]?",
-   "[ops]"
-  ],
-  [
-   "take",
-   "ops",
-   "o",
-   "word",
-   "front"
-  ],
-  [
-   "if_equal",
-   "o",
-   "nothing",
-   18
-  ],
-  [
-   "if_empty",
-   "o",
-   18
-  ],
-  [
-   "recall",
-   "what is [x] usually?",
-   "[list]"
-  ],
-  [
-   "take",
-   "list",
-   "w",
-   "word",
-   "front"
-  ],
-  [
-   "if_empty",
-   "w",
-   6
-  ],
-  [
-   "if_equal",
-   "w",
-   "[o]",
-   14
-  ],
-  [
-   "if_equal",
-   "w",
-   "[w]",
-   10
-  ],
-  [
-   "set",
-   "o",
-   "no"
-  ],
-  [
-   "stop",
-   "o"
-  ],
-  [
-   "set",
-   "o",
-   "yes"
-  ],
-  [
-   "stop",
-   "o"
-  ],
-  [
-   "recall",
-   "is [x] [y]?",
-   "[o]"
-  ],
-  [
-   "stop",
-   "o"
-  ]
+  ["recall", "what is [x] usually?", "[list]"],
+  ["take", "list", "w", "word", "front"],
+  ["if_empty", "w", 5],
+  ["if_equal", "w", "[y]", 25],
+  ["if_equal", "w", "[w]", 1],
+  ["recall", "what means the same as [y]?", "[syns]"],
+  ["take", "syns", "z", "word", "front"],
+  ["if_empty", "z", 14],
+  ["if_equal", "z", "nothing", 14],
+  ["recall", "what is [x] usually?", "[list]"],
+  ["take", "list", "w", "word", "front"],
+  ["if_empty", "w", 6],
+  ["if_equal", "w", "[z]", 25],
+  ["if_equal", "w", "[w]", 10],
+  ["recall", "what is the opposite of [y]?", "[ops]"],
+  ["take", "ops", "o", "word", "front"],
+  ["if_equal", "o", "nothing", 27],
+  ["if_empty", "o", 27],
+  ["recall", "what is [x] usually?", "[list]"],
+  ["take", "list", "w", "word", "front"],
+  ["if_empty", "w", 15],
+  ["if_equal", "w", "[o]", 23],
+  ["if_equal", "w", "[w]", 19],
+  ["set", "o", "no"],
+  ["stop", "o"],
+  ["set", "o", "yes"],
+  ["stop", "o"],
+  ["recall", "is [x] [y]?", "[o]"],
+  ["stop", "o"]
  ]
 }
