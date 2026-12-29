@@ -14,6 +14,18 @@ It made its own try first. Be gentle.
 - Otherwise: `{"say": "the reply it should learn", "words": "a kind correction that carries the answer, e.g. good try. it is 9."}`
   It learns `say`; `words` is only shown to the person watching.
 
+## Nudge before you answer
+
+Do not hand over the answer when it can be reached from things it already remembers. Ask it something smaller instead:
+`{"nudge": "what kind of thing is tiger?"}`. It answers that from memory, and you see what it said and what it now tries.
+
+- Ask in the exact words it has heard before ("what kind of thing is tiger?", "what is stone usually?", "what does cat mean?"). Other wording it will not remember.
+- Never put the answer into a nudge.
+- Each nudge should lead to the next, and the last reply should be the answer. When it is, reply `{"yes": true, "words": "yes! well done."}`.
+- At most 3 nudges. If it cannot be reached that way, reply `{"say": "..."}` as usual.
+- Questions that need a choice ("is ice hot?") cannot be walked this way yet: answer them as usual.
+- Two sentences of one kind nudged the same way (only the word changed) teach it the method, so use the same nudges for the same kind of sentence.
+
 ## Teaching a method instead of an answer
 
 If what was heard is one of a family that is worked out by the same method (any two numbers added, say), you may answer with the method as a

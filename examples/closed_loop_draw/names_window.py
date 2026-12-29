@@ -23,6 +23,7 @@ from examples.closed_loop_draw.say_codec import decode, encode
 from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from src.closed_loop.word_company import WordCompany
 from examples.closed_loop_draw.speech import Speech
+from src.closed_loop import nudge as N
 from src.closed_loop import skills as S
 from src.closed_loop.found import Found
 from src.closed_loop.names import Plug
@@ -64,6 +65,10 @@ class Talk:
         self.skills.load(state / "skills.npz")
         self.found = self.skills.found = Found()      # what it worked out itself: apart from everything taught
         self.found.load(state / "found.npz")
+        self.paths = S.SkillMemory()      # nudged paths kept word for word, until a second one like it shows which words are blanks
+        self.paths.load(state / "paths.npz")
+        self.path: list = []      # [(small question, reply)] of the sentence being nudged
+        self.nudges = 0
         self.company = WordCompany()      # likeness: a statistic over stored sentences, apart from the exact memories
         if not self.company.load(state / "company.npz"):
             for sentence, reply in self.held():
@@ -157,6 +162,67 @@ class Talk:
                 self.say("System says", self.saying)
                 return True
         return False
+
+    # -- nudges: the teacher asks something smaller instead of answering ----------------------------------------------------------------------
+    def _lookup(self, sentence: str) -> str | None:
+        return self._reply(sentence) if self._known(sentence) else self.skills.fact(sentence)
+
+    def _nudged(self) -> bool:
+        """A nudge, or yes to what the nudges reached. False: any other answer."""
+        answer = self.drop / f"{self.ask_name}.json"
+        try:
+            d = json.loads(answer.read_text())
+        except (OSError, ValueError):
+            return False
+        if self.kind != "say" or not isinstance(d, dict):
+            return False
+        small = d.get("nudge")
+        if small is None and not (d.get("yes") is True and self.path):
+            return False
+        answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+        (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
+        if small is not None:
+            small = " ".join(str(small).lower().split())
+            reply = self._lookup(small)
+            self.nudges += 1
+            self.say("Teacher", f"think: {small}")
+            if reply is None:
+                self.say("System", "I don't remember that one.")
+            else:
+                self.path.append((small, reply))
+                self.say("System", f"  I remember: {small} -> {reply}")
+            how = "".join(f"You asked: {s} -> {r}\n" for s, r in self.path)
+            if self.path:
+                how += f"It tries: {self.path[-1][1]}\n"
+                self.say("System tries", self.path[-1][1])
+            more = 'or {"nudge": "a smaller question"}, ' if self.nudges < N.MAX_NUDGES else ""
+            self._ask(f"what do you say when you hear: {self.word}", how + f'Answer {{"yes": true}} if that try is right, {more}or {{"say": "..."}}, as {self.ask_name}.json')
+            return True
+        self.waiting = False
+        answer_said = self.path[-1][1]
+        self.say("Teacher", str(d.get("words") or "yes"))
+        self._keep_path()
+        self.say("System says", answer_said)
+        return True
+
+    def _keep_path(self) -> None:
+        """Keep how it got there, never the sentence with its answer."""
+        skill = None
+        for q, path in N.held(self.paths, self._lookup):
+            skill = N.generalize(q, path, self.word, self.path)
+            if skill is not None:
+                break
+        memory, skill, said = (self.skills, skill, "Two like this now: I kept the way to work it out") if skill else (self.paths, N.literal(self.word, self.path), "I kept the steps I took")
+        try:
+            lines, shapes = assemble({"slots": skill["slots"], "lines": skill["lines"]}), assemble_shapes(skill, skill["skill"])
+        except ValueError as e:
+            self.say("System", f"I could not keep those steps: {e}.")
+            return
+        if memory.learn(skill["skill"], lines) and all([memory.learn_shape(row) for row in shapes]):
+            memory.save(self.state / ("skills.npz" if memory is self.skills else "paths.npz"))
+            self.say("System", f"{said}: {skill['shapes'][0]}")
+        else:
+            self.say("System", f"Not saved: {memory.refused[-1] if memory.refused else 'no room'}")
 
     # -- skills -------------------------------------------------------------------------------------------------------------------------------
     def _route(self, sentence: str) -> bool:
@@ -375,6 +441,7 @@ class Talk:
         self.kind, self.word = "say", sentence
         self.teacher, self.canvas = None, None
         self.saying = self.taught_words = ""
+        self.path, self.nudges = [], 0
         label = self.system.labels.label("say:" + sentence)
         self.ask_name = f"say-{label}"
         kept = self.speech.names.read(label)
@@ -461,7 +528,7 @@ class Talk:
             if not answer.exists():
                 return False
             time.sleep(0.5)      # let the writer finish
-            if self._skill_answer():
+            if self._nudged() or self._skill_answer():
                 return True
             right, kind_words = self.say_source.verdict(self.ask_name) if self.kind == "say" else (False, "")
             if right and self.tried:
