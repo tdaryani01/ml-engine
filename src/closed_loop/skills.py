@@ -56,6 +56,7 @@ class SkillMemory:
     def __init__(self, *, width: int = WIDTH) -> None:
         self.model = MemoryModel(D_KEY, ROW, width=width, scale=SCALE, seed=7, exact=True)
         self.refused: list[str] = []      # every write that did not happen, and why
+        self.found = None      # what was worked out from these items (src/closed_loop/found.py): told when one is taught, and what a run used
 
     @staticmethod
     def _key(name: str) -> np.ndarray:
@@ -104,7 +105,12 @@ class SkillMemory:
             self.refused.append("a shape needs at least one fixed word, or it would take every sentence: not written")
             return False
         held = self.shapes()
-        return (("".join(map(chr, name)), cells) in held) or self._write(f"shape\0{len(held)}", row)
+        if ("".join(map(chr, name)), cells) in held:
+            return True
+        ok = self._write(f"shape\0{len(held)}", row)
+        if ok and self.found is not None:
+            self.found.changed("shapes", "")
+        return ok
 
     # -- on disk: the matrices only, like the other memories
     def save(self, path) -> None:
@@ -126,7 +132,11 @@ class SkillMemory:
         return None if row is None else unpack_text(row)
 
     def teach(self, sentence: str, reply: str) -> bool:
-        return self._write(f"fact\0{sentence}", pack_text(reply))
+        old = self.fact(sentence)
+        ok = self._write(f"fact\0{sentence}", pack_text(reply))
+        if ok and old != reply and self.found is not None:
+            self.found.changed("fact", sentence)
+        return ok
 
     def learn(self, skill: str, rows: list) -> bool:
         """A whole skill or none of it. A shorter skill taught over a longer one leaves the old extra lines behind."""
@@ -139,7 +149,12 @@ class SkillMemory:
         if new > self.room():
             self.refused.append(f"memory has room for {self.room()} more items, skill {skill!r} needs {new}: not written")
             return False
-        return all([self._write(f"line\0{skill}\0{n}", [int(round(float(x))) for x in r]) for n, r in enumerate(checked)])
+        lines = [[int(round(float(x))) for x in r] for r in checked]
+        differs = any(self.line(skill, n) != row for n, row in enumerate(lines))
+        ok = all([self._write(f"line\0{skill}\0{n}", row) for n, row in enumerate(lines)])
+        if differs and self.found is not None:
+            self.found.changed("skill", skill)
+        return ok
 
 
 def words(sentence: str) -> list[str]:
@@ -226,6 +241,8 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
     slots, row = frame["slots"], memory.line(frame["skill"], frame["line"])
     if row is None:
         raise _Stop("there is no such line in memory")
+    if memory.found is not None:
+        memory.found.use(run, "skill", frame["skill"])
     (op, a, b, unit, end, target), text1, text2 = unpack(row)
     goto = frame["line"] + 1
     if op == SET:
@@ -249,6 +266,10 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
         for k, v in _fit(text2, reply).items():
             slots[k] = v
         run["recalls"].append([sentence, reply, sentence in run["heard"]])      # for whoever watches
+        if memory.found is not None:
+            memory.found.use(run, "fact", sentence)
+            if sentence in run.get("found", ()):
+                memory.found.use(run, "found", sentence)
     elif op == IF_EMPTY:
         goto = target if slots[a] is None else goto
     elif op == IF_EQUAL:
@@ -305,7 +326,16 @@ def step_on(memory: SkillMemory, run: dict) -> dict[str, Any]:
             continue
         if report["state"] == "done":
             before = len(memory.refused)
-            kept = sum(memory.teach(sentence, reply) for sentence, reply in run["heard"].items() if sentence not in run.get("held", ()))
+            kept = 0
+            for sentence, reply in run["heard"].items():
+                if sentence in run.get("held", ()):
+                    continue
+                before_count = None if memory.found is None else memory.found._count("fact", sentence)
+                if memory.teach(sentence, reply):
+                    kept += 1
+                    for u in run.get("used", ()):      # the reply used is the one now taught: its counter moves with it
+                        if u[:2] == ["fact", sentence] and u[2] == before_count:
+                            u[2] = memory.found._count("fact", sentence)
             report.update(steps=run["steps"], learned=kept, not_written=memory.refused[before:])
         return report
 
