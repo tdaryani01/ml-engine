@@ -5,7 +5,8 @@
   "y",
   "list",
   "w",
-  "o"
+  "o",
+  "ops"
  ],
  "shapes": [
   "is [x] [y]?"
@@ -32,7 +33,7 @@
    "if_equal",
    "w",
    "[y]",
-   14
+   16
   ],
   [
    "if_equal",
@@ -43,13 +44,25 @@
   [
    "recall",
    "what is the opposite of [y]?",
-   "[o]"
+   "[ops]"
+  ],
+  [
+   "take",
+   "ops",
+   "o",
+   "word",
+   "front"
   ],
   [
    "if_equal",
    "o",
    "nothing",
-   16
+   18
+  ],
+  [
+   "if_empty",
+   "o",
+   18
   ],
   [
    "recall",
@@ -66,19 +79,19 @@
   [
    "if_empty",
    "w",
-   16
+   6
   ],
   [
    "if_equal",
    "w",
    "[o]",
-   12
+   14
   ],
   [
    "if_equal",
    "w",
    "[w]",
-   8
+   10
   ],
   [
    "set",
