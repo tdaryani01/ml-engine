@@ -17,6 +17,7 @@ import numpy as np
 
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
+from examples.closed_loop_draw.env import SoftCanvasEnv
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
 from examples.closed_loop_draw.say_codec import decode, encode
@@ -28,6 +29,7 @@ from src.closed_loop import skills as S
 from src.closed_loop.found import Found
 from src.closed_loop.names import Plug
 
+SHOWN = 256      # pixels a side of the pictures on screen; the network's own canvas stays as it was trained
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
 REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?([a-z0-9][a-z0-9 \-]{0,39}?)\s*(?:please)?\s*[.!?]*\s*$", re.I)
 
@@ -510,13 +512,15 @@ class Talk:
         self.started = False      # no curve of this round yet
 
     def _render(self, tokens) -> np.ndarray:
-        """The teacher's numbers drawn for the person watching only; the network never sees it."""
-        s = self.system.session()
-        env = s.app.env
-        env.reset(1)
+        """Stroke numbers drawn large for the person watching only; the network never sees this picture."""
+        if not hasattr(self, "_shown"):
+            s = self.system.session()
+            e = s.app.env
+            self._shown = SoftCanvasEnv(height=SHOWN, width=SHOWN, sigma=e.sigma, action_scale=e.action_scale, stroke_ink=e.stroke_ink)
+            s.close()
+        self._shown.reset(1)
         for row in np.asarray(tokens, np.float32).reshape(14, 5):
-            obs = env.step(row[None, :])
-        s.close()
+            obs = self._shown.step(row[None, :])
         return np.array(obs[0, 0])
 
     def tick(self) -> bool:
@@ -566,7 +570,7 @@ class Talk:
             curve, seen = next(self.steps)
             self.curve, self.started = curve, True
             if self.kind == "draw":
-                self.canvas = seen
+                self.canvas = self._render(self.system.strokes)
             else:
                 self.saying = decode(seen)
             k = len(curve) - 1
@@ -634,12 +638,12 @@ def window(talk: Talk, lines: list, log) -> None:
     tk.Label(right, textvariable=names, wraplength=520, justify="left", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
     words = tk.Label(right, wraplength=540, justify="left", anchor="w", font=("TkDefaultFont", 14))
     words.pack(anchor="w", fill="x", pady=(6, 0))
-    fig = Figure(figsize=(5.6, 3.2), dpi=100)
+    fig = Figure(figsize=(5.8, 3.4), dpi=100)
     ims = []
     for i, title in enumerate(("What the network draws now", "The teacher's (only for you)")):
         ax = fig.add_subplot(1, 2, i + 1)
         ax.set_title(title, fontsize=10); ax.set_xticks([]); ax.set_yticks([])
-        ims.append(ax.imshow(np.zeros((28, 28)), cmap="gray", vmin=0, vmax=1, interpolation="nearest"))
+        ims.append(ax.imshow(np.zeros((SHOWN, SHOWN)), cmap="gray", vmin=0, vmax=1, interpolation="antialiased"))
     fig.tight_layout()
     view = FigureCanvasTkAgg(fig, master=right)
     view.get_tk_widget().pack(fill="both", expand=True)
@@ -656,7 +660,7 @@ def window(talk: Talk, lines: list, log) -> None:
         chat.configure(state="disabled"); chat.see("end")
         names.set("Names taught: " + (", ".join(talk.taught()) or "none yet"))
         words.configure(text=f"It would say now:  {talk.saying}\nTeacher (only for you):  {talk.taught_words}" if talk.taught_words else "")
-        blank = np.zeros((28, 28))
+        blank = np.zeros((SHOWN, SHOWN))
         ims[0].set_data(np.clip(talk.canvas, 0, 1) if talk.canvas is not None else blank)
         ims[1].set_data(np.clip(talk.teacher, 0, 1) if talk.teacher is not None else blank)
         view.draw()
