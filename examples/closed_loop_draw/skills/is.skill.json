@@ -33,7 +33,7 @@
    "if_equal",
    "w",
    "[y]",
-   15
+   16
   ],
   [
    "if_equal",
@@ -54,9 +54,15 @@
    "front"
   ],
   [
+   "if_equal",
+   "o",
+   "nothing",
+   18
+  ],
+  [
    "if_empty",
    "o",
-   17
+   18
   ],
   [
    "recall",
@@ -79,13 +85,13 @@
    "if_equal",
    "w",
    "[o]",
-   13
+   14
   ],
   [
    "if_equal",
    "w",
    "[w]",
-   9
+   10
   ],
   [
    "set",
