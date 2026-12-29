@@ -67,3 +67,11 @@ def test_kind_says_no_only_from_an_exclusion_up_the_chains():
     assert walk(m, "is a rose an animal?")["value"] == "no"
     m.teach("what is animal never?", "nothing")
     assert walk(m, "is a dog a plant?")["question"] == "is a dog a plant?"
+
+
+def test_two_facts_that_are_nothing_never_make_an_answer():
+    m = memory(FACTS)
+    m.teach("what is glass usually?", "nothing")
+    m.teach("what is the opposite of clear?", "nothing")
+    r = walk(m, "is glass clear?")
+    assert r["state"] == "ask" and r["question"] == "is glass clear?"
