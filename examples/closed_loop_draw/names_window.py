@@ -17,6 +17,7 @@ import numpy as np
 
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
+from examples.closed_loop_draw import sketches as K
 from examples.closed_loop_draw.env import SoftCanvasEnv
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
@@ -30,8 +31,12 @@ from src.closed_loop.found import Found
 from src.closed_loop.names import Plug
 
 SHOWN = 256      # pixels a side of the pictures on screen; the network's own canvas stays as it was trained
+SHOWN_SIGMA = 0.025      # line width on screen only (picked by eye); the network's canvas keeps the session's
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
 REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?([a-z0-9][a-z0-9 \-]{0,39}?)\s*(?:please)?\s*[.!?]*\s*$", re.I)
+
+
+REDRAW = re.compile(r"^\s*redraw\s+(?:(?:a|an|the)\s+)?([a-z][a-z ]*?)\s*[.!]?\s*$", re.IGNORECASE)
 
 
 def read_name(sentence: str) -> str | None:
@@ -87,6 +92,7 @@ class Talk:
         self.started = self.teaching = False
         self.steps = None
         self.canvas = self.teacher = None
+        self.sketches: Path | None = None      # folder of people's sketches, one file a thing
 
     # -- kept across restarts: the matrices only, plus the word <-> label table beside the plug
     def _parts(self, system):
@@ -416,6 +422,10 @@ class Talk:
             return
         if not sentence.strip():
             return
+        redo = REDRAW.match(sentence)
+        if redo:
+            self._draw(" ".join(redo.group(1).lower().split()), again=True)
+            return
         word = read_name(sentence)
         if word is None:
             said = " ".join(sentence.lower().split())
@@ -427,13 +437,18 @@ class Talk:
         else:
             self._draw(word)
 
-    def _draw(self, word: str) -> None:
+    def _draw(self, word: str, *, again: bool = False) -> None:
         self.kind, self.word, self.ask_name = "draw", word, word
         self.teacher, self.canvas = None, None
         self.say("System", f"Looking up \"{word}\".")
         label = self.system.labels.label(word)
         kept = self.system.names.read(label)
-        if kept is None:
+        if kept is None or again:      # again: forget nothing first, the new drawing replaces the old one when it is learned
+            sketch = K.find(self.sketches, word)
+            if sketch is not None:
+                self.say("System", "I have a person's sketch of it. Learning to draw that, from a blank start.")
+                self._begin(label, sketch, None, taught=True)
+                return
             self._ask(f"what is {word}?", f"Answer by the rules in FORMAT.md, as {word}.json in this folder.")
         else:
             self.say("System", "I know it. Drawing it from memory; the first picture is what memory gives before any practice.")
@@ -516,7 +531,7 @@ class Talk:
         if not hasattr(self, "_shown"):
             s = self.system.session()
             e = s.app.env
-            self._shown = SoftCanvasEnv(height=SHOWN, width=SHOWN, sigma=e.sigma, action_scale=e.action_scale, stroke_ink=e.stroke_ink)
+            self._shown = SoftCanvasEnv(height=SHOWN, width=SHOWN, sigma=SHOWN_SIGMA, action_scale=e.action_scale, stroke_ink=e.stroke_ink)
             s.close()
         self._shown.reset(1)
         for row in np.asarray(tokens, np.float32).reshape(14, 5):
@@ -722,6 +737,7 @@ def main() -> int:
     ap.add_argument("--session", required=True)
     ap.add_argument("--windows", nargs="+", required=True, help="window trace.jsonl files the end-of-round rule is measured from")
     ap.add_argument("--state", required=True)
+    ap.add_argument("--sketches", help="folder of <name>.ndjson sketches to learn drawings from")
     ap.add_argument("--say", action="append", help="no screen: type this, run until done or waiting, exit (repeatable)")
     a = ap.parse_args()
     F.bootstrap_im2col_gemm_runtime()
@@ -740,6 +756,7 @@ def main() -> int:
     if not gap_file.exists():
         gap_file.write_text(json.dumps(stall_gap(a.windows)))
     talk = Talk(json.loads(Path(a.session).read_text()), state, json.loads(gap_file.read_text()), say)
+    talk.sketches = Path(a.sketches) if a.sketches else None
     if not lines:
         say("System", "Type a request like \"draw a circle\".")
     if a.say is None:
