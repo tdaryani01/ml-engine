@@ -667,7 +667,7 @@ class Talk:
 
     def tick(self) -> bool:
         """One piece of work. True when the screen should be redrawn."""
-        if not self.busy and self.unknown:      # the sentence is dealt with: now the words in it
+        if not self.busy and self.unknown and not self.game:      # the sentence is dealt with: now the words in it (they wait while a game is on)
             question = self.unknown.pop(0)
             if self._lookup(question) is not None:
                 return False
