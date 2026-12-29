@@ -94,3 +94,28 @@ def as_skill(e) -> dict:
     result = put(e)
     lines.append(["stop", result])
     return {"skill": "guess", "slots": slots, "shapes": ["guess between [low] and [high]"], "lines": lines}
+
+
+def check_skill(picker: str, check: str, big_lowers_top: bool) -> dict:
+    """A skill made of skills: try with ``picker``, turn the try into a number with ``check`` of itself, and narrow by which side of the asked
+    number that lands. The order of steps is written here; which skills fill it, and which way "too big" points, were found by trying."""
+    lower_top = [["do", "subtract", [["x", 0], ["one", 1]], "high"]]
+    raise_bottom = [["do", "add", [["x", 0], ["one", 1]], "low"]]
+    too_big, too_small = (lower_top, raise_bottom) if big_lowers_top else (raise_bottom, lower_top)
+    lines = [["set", "low", "0"], ["set", "high", "0"], ["set", "one", "1"], ["do", "add", [["n", 0], ["high", 1]], "high"],
+             ["do", picker, [["low", 0], ["high", 1]], "x"],      # line 4: the loop
+             ["do", check, [["x", 0], ["x", 1]], "p"],
+             ["if_equal", "p", "[n]", 0],      # 6: -> done
+             ["do", "subtract", [["p", 0], ["n", 1]], "d"], ["take", "d", "sign", "char", "front"],
+             ["if_equal", "sign", "-", 0]]      # 9: -> too small
+    lines += [*too_big, ["if_equal", "one", "[one]", 0]]
+    lines[9][-1] = len(lines)
+    lines += [*too_small]
+    check_at = len(lines)      # have the ends crossed? then there is no whole number, and it lies between them
+    lines[check_at - len(too_small) - 1][-1] = check_at
+    lines += [["do", "subtract", [["high", 0], ["low", 1]], "d"], ["take", "d", "sign", "char", "front"], ["if_equal", "sign", "-", check_at + 4],
+              ["if_equal", "one", "[one]", 4], ["set", "r", "between "], ["put", "high", "r", "back"], ["set", "w", " and "], ["put", "w", "r", "back"],
+              ["put", "low", "r", "back"], ["stop", "r"], ["stop", "x"]]
+    lines[6][-1] = len(lines) - 1
+    return {"skill": "root", "slots": ["n", "low", "high", "one", "x", "p", "d", "sign", "r", "w"], "shapes": ["find the square root of [n]"],
+            "lines": lines}

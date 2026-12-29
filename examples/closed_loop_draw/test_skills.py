@@ -91,7 +91,7 @@ def test_other_skills_need_no_new_move():
     assert drive(m, "command", ["say cat"])[0]["value"] == "cat"
 
 
-@pytest.mark.parametrize("name, why", [("forever", "safety limit: 10000 moves"), ("grow", "safety limit: a slot")])
+@pytest.mark.parametrize("name, why", [("forever", f"safety limit: {S.MAX_STEPS} moves"), ("grow", "safety limit: a slot")])
 def test_a_run_that_does_not_end_is_stopped_and_reported(name, why):
     r, _ = drive(learned(name), name, [])
     assert r["state"] == "failed" and why in r["reason"] and r["skill"] == name and "line" in r and "slots" in r

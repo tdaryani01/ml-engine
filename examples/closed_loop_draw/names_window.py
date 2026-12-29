@@ -46,9 +46,13 @@ PRACTISE = re.compile(r"^\s*practi[cs]e (?:the )?number game\s*[.!]?\s*$", re.IG
 PRACTICE_GAMES = 500      # picked: games against itself per "practise"
 
 
-ROOT = re.compile(r"^\s*(?:(?:what is|find) the square root of|what number times itself is)\s+(\d{1,7})\s*[?.!]?\s*$", re.IGNORECASE)
+ROOT = re.compile(r"^\s*(?:(?:what is |find )?the (square|cube) root of|what number times itself is)\s+(\d{1,7})\s*[?.!]?\s*$", re.IGNORECASE)
 ROOT_TRIES = 50      # picked: a way that has not found it by then is given up
 FOR_HINTS = "what to use when told too big or too small"
+
+
+SAME = re.compile(r"^what (?:means the same as (\w+)|does (\w+) mean)\??$")
+SUBJECT = re.compile(r"^what (?:kind of thing is (\w+)|is (\w+) (?:usually|like)|does (\w+) mean)\??$")
 
 
 def read_name(sentence: str) -> str | None:
@@ -443,7 +447,11 @@ class Talk:
             return
         root = ROOT.match(sentence)
         if root:
-            self._solve(int(root.group(1)))
+            power = 3 if (root.group(1) or "").lower() == "cube" else 2
+            if power == 2 and self.skills.line("root", 0) is not None:
+                self._by_root(int(root.group(2)))
+                return
+            self._solve(int(root.group(2)), power)
             return
         redo = REDRAW.match(sentence)
         if redo:
@@ -497,6 +505,7 @@ class Talk:
             self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {opening}.")
             if self._has_rule():
                 self._show_rule()
+                self._ask_about("guess", ("what is the name of my skill guess?", "what is my skill guess good for?"))
             elif self.last_practice == round(average, 4):      # no longer improving (the first guess may still swap between equals)
                 self._find_rule(average)
             self.last_practice = round(average, 4)
@@ -538,6 +547,7 @@ class Talk:
         self.skills.save(self.state / "skills.npz")
         self.say("System", f"I found one: guess {R.words(formula)}, {average:.2f} tries on average. I saved it as my own skill \"guess\".")
         self._show_rule()
+        self._ask_about("guess", ("what is the name of my skill guess?", "what is my skill guess good for?"))
 
     def _calc(self, op: str, a: int, b: int) -> int | None:
         """One sum done by the system's own skill, run by the skill machine; the same sum is not worked twice within a search."""
@@ -547,26 +557,32 @@ class Talk:
             self.sums[op, a, b] = int(first) if first.isdigit() else None
         return self.sums[op, a, b]
 
-    def _hinted(self, skill: str, big_lowers_top: bool, target: int) -> tuple[list[str], str | None]:
+    def _hinted(self, skill: str, big_lowers_top: bool, target: int, power: int) -> tuple[list[str], str | None]:
         """One way of hunting the number: ``skill`` picks each try from the two ends. The only thing heard back is "too big" or "too small"."""
         low, high, tries = 0, target, []
+        under = over = None      # the largest try heard as too small, the smallest heard as too big
         while len(tries) < ROOT_TRIES:
             x = self._calc(skill, low, high)
             if x is None or not low <= x <= high:
                 return tries, f"it gave no number between {low} and {high}"
-            if x * x == target:      # the world answering, not the system
+            if x ** power == target:      # the world answering, not the system
                 return tries + [f"{x}  (it can be {low} to {high})  -> right"], None
-            heard = "too big" if x * x > target else "too small"
+            heard = "too big" if x ** power > target else "too small"
+            if heard == "too big":
+                over = x if over is None else min(over, x)
+            else:
+                under = x if under is None else max(under, x)
             tries.append(f"{x}  (it can be {low} to {high})  -> {heard}")
             if (heard == "too big") == big_lowers_top:
                 high = x - 1
             else:
                 low = x + 1
             if low > high:
-                return tries, "no number was left to try"
+                between = f"; it lies between {under} and {over}" if under is not None and over == under + 1 else ""
+                return tries, f"no number was left to try{between}"
         return tries, f"still not there after {ROOT_TRIES} tries"
 
-    def _solve(self, target: int) -> None:
+    def _solve(self, target: int, power: int = 2) -> None:
         self.sums = {}
         known = self.skills.fact(FOR_HINTS)
         two = []      # every skill it holds whose sentence takes two things
@@ -578,20 +594,28 @@ class Talk:
             two = [known]
         else:
             self.say("System", f"I have no skill for this. I will try each skill of mine that takes two things as the way to pick my next try: {', '.join(two)}.")
-        best = None
+        best, way_of, closest = None, {}, None
         for skill in two:
-            results = [(self._hinted(skill, way, target), way) for way in (True, False)]      # which end "too big" moves is not told
+            results = [(self._hinted(skill, way, target, power), way) for way in (True, False)]      # which end "too big" moves is not told
             solved = [(len(t), way, t) for (t, why), way in results if why is None]
             if not solved:
                 (tries, why), _ = max(results, key=lambda r: len(r[0][0]))
-                self.say("System", f"  {skill}: no good ({why}).")
+                if "it lies between" in (why or ""):
+                    closest = why.split("; ")[1]
+                    self.say("System", f"  {skill}: got as close as it can.")
+                else:
+                    self.say("System", f"  {skill}: no good ({why}).")
                 continue
             n, way, tries = min(solved)
+            way_of[skill] = way
             self.say("System", f"  {skill}: found it in {n} tries, taking \"too big\" to mean it is {'lower' if way else 'higher'}.")
             if best is None or n < best[0]:
                 best = (n, skill, tries)
         if best is None:
-            self.say("System", f"None of my skills found a whole number that times itself is {target}.")
+            if closest:
+                self.say("System", f"There is no whole number for it: {closest}.")
+            else:
+                self.say("System", f"None of my skills found a whole number for {target}.")
             return
         n, skill, tries = best
         for i, line in enumerate(tries, 1):
@@ -600,6 +624,52 @@ class Talk:
         if not known and self.skills.teach(FOR_HINTS, skill):
             self.skills.save(self.state / "skills.npz")
             self.say("System", f"I will remember that \"{skill}\" is what to use when I am only told too big or too small.")
+        if power == 2:
+            self._make_root(target, int(tries[-1].split()[0]), skill, way_of[skill])
+
+    def _make_root(self, target: int, answer: int, picker: str, big_lowers_top: bool) -> None:
+        """What did the answer have to do with the number asked? Try each two-thing skill on the answer with itself; one that gives the number back
+        can stand in for whoever was saying too big or too small."""
+        if self.skills.line("root", 0) is not None:
+            return
+        checks = []
+        for name, cells in self.skills.shapes():
+            if sum(c >= 128 for c in cells) == 2 and name != picker and name not in checks and self._calc(name, answer, answer) == target:
+                checks.append(name)
+        others = ((3, 5), (12, 7), (20, 4))      # picked: pairs to tell apart skills that agree on this one
+        if checks and all(self._calc(c, a, b) == self._calc(checks[0], a, b) for c in checks for a, b in others):
+            checks = checks[:1]      # the same operation under several names
+        if len(checks) != 1:
+            why = f"several fit: {', '.join(checks)}" if checks else "none fits"
+            self.say("System", f"Which of my skills turns {answer} into {target}? {why.capitalize()}, so I make no skill yet.")
+            return
+        self.say("System", f"I looked for how {answer} gives {target}: \"{checks[0]}\" of {answer} and {answer}. So I can check my own tries.")
+        skill = R.check_skill(picker, checks[0], big_lowers_top)
+        if not (self.skills.learn("root", assemble({"slots": skill["slots"], "lines": skill["lines"]}))
+                and all(self.skills.learn_shape(row) for row in assemble_shapes(skill, "root"))):
+            self.say("System", "I could not save it: " + "; ".join(self.skills.refused[-2:]))
+            return
+        self.skills.save(self.state / "skills.npz")
+        self.say("System", f"I saved a new skill \"root\", made of \"{picker}\", \"{checks[0]}\", subtract and add.")
+        self._ask_about("root", ("what is the name of my skill root?", "what kind of thing is my skill root?"))
+
+    def _by_root(self, target: int) -> None:
+        report = S.step_on(self.skills, S.start("root", [str(target)]))
+        got = str(report.get("value") or "") if report["state"] == "done" else ""
+        if got.startswith("between "):
+            self.say("System", "I have a skill for this: \"root\".")
+            self.say("System says", f"no whole number; {got}")
+        elif got.isdigit() and int(got) ** 2 == target:
+            self.say("System", "I have a skill for this: \"root\". I work it out myself, nobody has to tell me too big or too small.")
+            self.say("System says", got)
+        else:
+            self.say("System", f"My skill \"root\" found no whole number that times itself is {target}.")
+        self._ask_about("root", ("what is the name of my skill root?", "what kind of thing is my skill root?"))
+
+    def _ask_about(self, skill: str, questions: tuple) -> None:
+        """A rule it found has no name yet: ask what it is called and what it is for, ahead of the other questions."""
+        new = [q for q in questions if self._lookup(q) is None and q not in self.unknown]
+        self.unknown[:0] = new
 
     def _show_rule(self) -> None:
         """A game on a range it never practised, every guess from the saved skill."""
@@ -670,16 +740,33 @@ class Talk:
             self.say("System says", fact)
             return
         if kept is None:
-            guess = self.speech.guess(sentence)      # its own try comes first, then the teacher
             how = f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder."
-            if guess is not None:
-                self.tried = self.saying = decode(guess)
-                self.say("System tries", self.tried or "(nothing)")
-                how = f"It tries: {self.tried or '(nothing)'}\n" + how
+            tried = self._try(sentence)      # its own try comes first, then the teacher
+            if tried:
+                self.tried = self.saying = tried
+                self.say("System tries", tried)
+                how = f"It tries: {tried}\n" + how
+            else:
+                self.say("System", "I have no idea yet.")
+                how = "It has no idea yet.\n" + how
             self._ask(f"what do you say when you hear: {sentence}", how)
         else:
             self.say("System", "I have heard this. Practising what I say from memory.")
             self._begin(label, kept[0], kept[1], taught=False)
+
+    def _try(self, sentence: str) -> str | None:
+        """A guess built from what it holds, or none. For a word it does not know: the word it has heard answered most alike. For anything else its
+        network's letters are used only when they spell words it has met."""
+        same = SAME.match(sentence)
+        if same:
+            word = same.group(1) or same.group(2)
+            known = {w for q, _ in self.held() for m in [SUBJECT.match(q)] if m for w in m.groups() if w}
+            near = self.company.nearest(word, "reply", 1, among=known)
+            return near[0][0] if near else None
+        guess = self.speech.guess(sentence)
+        said = decode(guess) if guess is not None else ""
+        pieces = [w for w in S.words(said) if any(c.isalpha() for c in w)]
+        return said if pieces and all(w in self.company.sums for w in pieces) else None
 
     def _ask(self, question: str, how: str) -> None:
         (self.drop / f"{self.ask_name}.question.txt").write_text(f"{question}\n{how}\n")
