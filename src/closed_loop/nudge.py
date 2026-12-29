@@ -28,7 +28,7 @@ def generalize(q1: str, path1: list, q2: str, path2: list) -> dict | None:
     for i in range(1, len(a), 2):
         if a[i] != b[i]:
             shape[i] = f"[{blanks.setdefault((a[i], b[i]), f'a{len(blanks)}')}]"
-    if not blanks:
+    if len(blanks) != 1:      # only the one thing asked about may be swapped: two sentences differing in more are two different questions
         return None
     lines, used = [], set()
     for n, ((s1, _), (s2, _)) in enumerate(zip(path1, path2)):
