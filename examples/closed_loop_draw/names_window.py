@@ -21,6 +21,7 @@ from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
 from examples.closed_loop_draw.say_codec import decode, encode
 from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
+from src.closed_loop.word_company import WordCompany
 from examples.closed_loop_draw.speech import Speech
 from src.closed_loop import skills as S
 from src.closed_loop.names import Plug
@@ -33,6 +34,10 @@ def read_name(sentence: str) -> str | None:
     """Only "draw [a|an|the] <name>". The name is the rest of the sentence, lower case, as one exact label."""
     m = REQUEST.match(sentence)
     return " ".join(m.group(1).lower().split()) if m else None
+
+
+LIKE_QUESTIONS = (("goes", re.compile(r"what goes with (\w+)\??")), ("used", re.compile(r"what is (\w+) like\??")))      # picked: the two forms it answers itself
+LIKE_NAMED = 3      # picked: how many nearest words it names
 
 
 class Talk:
@@ -55,6 +60,10 @@ class Talk:
         self._load(self.speech, "words")
         self.skills = S.SkillMemory()      # skill lines, shapes and the facts skills recall: apart from the sentence memory
         self.skills.load(state / "skills.npz")
+        self.company = WordCompany()      # likeness: a statistic over stored sentences, apart from the exact memories
+        if not self.company.load(state / "company.npz"):
+            for sentence, reply in self.held():
+                self.company.add(sentence, reply)
         self.run: dict | None = None      # the skill run in hand
         self.asked: dict = {}
         self.choices: list = []
@@ -103,6 +112,37 @@ class Talk:
         for w in S.words(sentence):
             if any(c.isalpha() for c in w) and w not in self.unknown and not self._known(f"what does {w} mean?"):
                 self.unknown.append(w)
+
+    # -- likeness -----------------------------------------------------------------------------------------------------------------------------
+    def held(self) -> list[tuple[str, str]]:
+        """Every sentence the memory holds with what it says to it, in the order first heard."""
+        out = []
+        for key, label in sorted(self.system.labels.words.items(), key=lambda kv: kv[1]):
+            kept = self.speech.names.read(label) if key.startswith("say:") else None
+            if kept is not None:
+                out.append((key[4:], decode(kept[1])))
+        return out
+
+    def _company_add(self, sentence: str, reply: str) -> None:
+        """Only a newly taught sentence counts: practising a held one again adds nothing."""
+        self.company.add(sentence, reply)
+        self.company.save(self.state / "company.npz")
+
+    def _like(self, sentence: str) -> bool:
+        """A question about a word's company that is not held whole and that it can answer by itself. No teacher, nothing stored."""
+        if self._known(sentence):
+            return False
+        for kind, form in LIKE_QUESTIONS:
+            m = form.fullmatch(sentence)
+            near = self.company.nearest(m[1], kind, LIKE_NAMED) if m else []
+            if near:
+                self.kind, self.word = "say", sentence
+                self.teacher, self.canvas, self.taught_words = None, None, ""
+                self.saying = ", ".join(w for w, _ in near)
+                self.say("System", f"From the company words keep ({'what it goes with' if kind == 'goes' else 'what is used like it'}), not from anything I was told.")
+                self.say("System says", self.saying)
+                return True
+        return False
 
     # -- skills -------------------------------------------------------------------------------------------------------------------------------
     def _route(self, sentence: str) -> bool:
@@ -243,6 +283,8 @@ class Talk:
         word = read_name(sentence)
         if word is None:
             said = " ".join(sentence.lower().split())
+            if self._like(said):
+                return
             self._note_words(said)
             if not self._route(said):
                 self._answer(said)
@@ -309,6 +351,7 @@ class Talk:
         label = self.system.labels.label("say:" + self.word)
         self.speech.store(self.word, label, tokens, net, net.forward(self.speech.key(self.word)))
         self._save(self.speech, "words")
+        self._company_add(self.word, self.tried)
         self._record_try(True, self.tried)
         self.say("System says", self.tried)
         name = read_name(self.tried)
@@ -405,6 +448,8 @@ class Talk:
                 net, out, curve = done.value
                 self.speech.store(self.word, self.label, self.tokens, net, out)
                 self._save(self.speech, "words")
+                if self.teaching:
+                    self._company_add(self.word, decode(out))
             self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
             if self.kind == "say":
                 words = self.saying = decode(out)      # the system's own output, never the teacher's
