@@ -476,6 +476,10 @@ class Talk:
                 self.guesser.play(int(rng.integers(G.LOW, G.HIGH + 1)))
             self.guesser.save()
             average, worst = self.guesser.measure()
+            secret = int(rng.integers(G.LOW, G.HIGH + 1))
+            self.say("System", f"A game to show you, the number is {secret} (it is not told):")
+            for line in self.guesser.show(secret):
+                self.say("System", line)
             self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {G.LOW + self.guesser.place(G.N)}.")
             return True
         if PLAY.match(sentence):
@@ -488,6 +492,7 @@ class Talk:
         place = self.guesser.place(high - low + 1)
         self.game = (low, high, place, made)
         self.game_on.touch()
+        self.say("System", f"  It can be {low} to {high}; {self.guesser.why(low, high, place)}.")
         self.say("System says", f"Guess {made}: {low + place}?")
 
     def _end_game(self, words: str) -> None:

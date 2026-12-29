@@ -81,6 +81,32 @@ class Guesser:
                 self.games += int(learn)
                 return made
 
+    def why(self, low: int, high: int, place: int) -> str:
+        """In words, what the choice of ``low + place`` rested on: what it expects from there, and the other places it compared."""
+        left = high - low + 1
+        if left == 1:
+            return "only one number is left"
+        _, tries, times = self._recall(left)
+        if times[place] == 0:
+            return f"never tried this spot with {left} numbers left, so trying it to find out"
+        others = [i for i in np.argsort(tries[:left], kind="stable") if times[i] > 0 and i != place][:2]
+        text = f"from here it expects {tries[place]:.1f} more tries (tried {int(times[place])} times)"
+        if others:
+            text += "; next best " + ", ".join(f"{low + i} at {tries[i]:.1f}" for i in others)
+        return text
+
+    def show(self, secret: int) -> list[str]:
+        """One game played for the person watching, without learning: each guess, why, and what came back."""
+        low, high, lines = LOW, HIGH, []
+        while True:
+            place = self.place(high - low + 1)
+            guess = low + place
+            answer = "yes" if guess == secret else "higher" if secret > guess else "lower"
+            lines.append(f"  Guess {len(lines) + 1}: {guess}  (it can be {low} to {high}; {self.why(low, high, place)})  -> {answer}")
+            if guess == secret:
+                return lines
+            low, high = self.narrowed(low, high, guess, answer)
+
     def measure(self) -> tuple[float, int]:
         """Every secret once, without learning: (average tries, worst)."""
         state = self.rng.bit_generator.state
