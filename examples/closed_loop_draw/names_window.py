@@ -740,6 +740,13 @@ class Talk:
             self.say("System says", fact)
             return
         if kept is None:
+            for q, path in N.held(self.paths, self._lookup):      # asked before and worked out then: the same steps again, no teacher
+                if S.words(q) == S.words(sentence):
+                    for small, reply in path:
+                        self.say("System", f"  I remember: {small} -> {reply}")
+                    self.saying = path[-1][1]
+                    self.say("System says", self.saying)
+                    return
             how = f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder."
             tried = self._try(sentence)      # its own try comes first, then the teacher
             if tried:
