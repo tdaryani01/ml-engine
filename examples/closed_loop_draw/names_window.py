@@ -38,6 +38,7 @@ def read_name(sentence: str) -> str | None:
 
 LIKE_QUESTIONS = (("goes", re.compile(r"what goes with (\w+)\??")), ("used", re.compile(r"what is (\w+) like\??")))      # picked: the two forms it answers itself
 LIKE_NAMED = 3      # picked: how many nearest words it names
+GUESS_GAPS = False      # a try from the nearest word for a missing fact: measured no better than a random word, so it asks instead
 
 
 class Talk:
@@ -210,7 +211,7 @@ class Talk:
             self.say("System", f"  {'the teacher told me' if heard and sentence not in self.run.get('held', ()) else 'I remember'}: {sentence} -> {reply}")
         self.told = len(self.run["recalls"])
         if r["state"] == "ask":
-            self.asked, self.guess = r, self._guess(r)
+            self.asked, self.guess = r, self._guess(r) if GUESS_GAPS else None
             tries = ""
             if self.guess is not None:
                 self.say("System tries", f"{r['question']} -> {self.guess[1]} (as for {self.guess[0]})")
