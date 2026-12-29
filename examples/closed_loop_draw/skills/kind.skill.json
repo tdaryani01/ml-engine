@@ -1,0 +1,85 @@
+{
+ "skill": "kind",
+ "slots": [
+  "x",
+  "y",
+  "k",
+  "n"
+ ],
+ "shapes": [
+  "is a [x] a [y]?",
+  "is a [x] an [y]?",
+  "is an [x] a [y]?",
+  "is an [x] an [y]?"
+ ],
+ "lines": [
+  [
+   "put",
+   "x",
+   "k",
+   "back"
+  ],
+  [
+   "recall",
+   "what kind of thing is [k]?",
+   "[n]"
+  ],
+  [
+   "if_equal",
+   "n",
+   "[y]",
+   9
+  ],
+  [
+   "if_equal",
+   "n",
+   "nothing",
+   11
+  ],
+  [
+   "if_equal",
+   "n",
+   "[x]",
+   11
+  ],
+  [
+   "set",
+   "k",
+   ""
+  ],
+  [
+   "put",
+   "n",
+   "k",
+   "back"
+  ],
+  [
+   "if_equal",
+   "k",
+   "[k]",
+   1
+  ],
+  [
+   "stop",
+   "n"
+  ],
+  [
+   "set",
+   "n",
+   "yes"
+  ],
+  [
+   "stop",
+   "n"
+  ],
+  [
+   "recall",
+   "is a [x] a [y]?",
+   "[n]"
+  ],
+  [
+   "stop",
+   "n"
+  ]
+ ]
+}

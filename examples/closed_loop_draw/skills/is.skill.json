@@ -1,0 +1,111 @@
+{
+ "skill": "is",
+ "slots": [
+  "x",
+  "y",
+  "list",
+  "w",
+  "o"
+ ],
+ "shapes": [
+  "is [x] [y]?"
+ ],
+ "lines": [
+  [
+   "recall",
+   "what is [x] usually?",
+   "[list]"
+  ],
+  [
+   "take",
+   "list",
+   "w",
+   "word",
+   "front"
+  ],
+  [
+   "if_empty",
+   "w",
+   5
+  ],
+  [
+   "if_equal",
+   "w",
+   "[y]",
+   14
+  ],
+  [
+   "if_equal",
+   "w",
+   "[w]",
+   1
+  ],
+  [
+   "recall",
+   "what is the opposite of [y]?",
+   "[o]"
+  ],
+  [
+   "if_equal",
+   "o",
+   "nothing",
+   16
+  ],
+  [
+   "recall",
+   "what is [x] usually?",
+   "[list]"
+  ],
+  [
+   "take",
+   "list",
+   "w",
+   "word",
+   "front"
+  ],
+  [
+   "if_empty",
+   "w",
+   16
+  ],
+  [
+   "if_equal",
+   "w",
+   "[o]",
+   12
+  ],
+  [
+   "if_equal",
+   "w",
+   "[w]",
+   8
+  ],
+  [
+   "set",
+   "o",
+   "no"
+  ],
+  [
+   "stop",
+   "o"
+  ],
+  [
+   "set",
+   "o",
+   "yes"
+  ],
+  [
+   "stop",
+   "o"
+  ],
+  [
+   "recall",
+   "is [x] [y]?",
+   "[o]"
+  ],
+  [
+   "stop",
+   "o"
+  ]
+ ]
+}
