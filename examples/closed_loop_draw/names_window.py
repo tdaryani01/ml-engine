@@ -18,6 +18,7 @@ import numpy as np
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw import number_game as G
+from examples.closed_loop_draw import game_rule as R
 from examples.closed_loop_draw import sketches as K
 from examples.closed_loop_draw.env import SoftCanvasEnv
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
@@ -40,7 +41,7 @@ REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)
 REDRAW = re.compile(r"^\s*redraw\s+(?:(?:a|an|the)\s+)?([a-z][a-z ]*?)\s*[.!]?\s*$", re.IGNORECASE)
 
 
-PLAY = re.compile(r"^\s*(?:play |let's play )?(?:guess (?:my|a|the) number|the number game)\s*[.!]?\s*$", re.IGNORECASE)
+PLAY = re.compile(r"^\s*(?:play |let's play )?(?:guess (?:my|a|the) number|the number game)(?:\s+between (\d{1,6}) and (\d{1,6}))?\s*[.!]?\s*$", re.IGNORECASE)
 PRACTISE = re.compile(r"^\s*practi[cs]e (?:the )?number game\s*[.!]?\s*$", re.IGNORECASE)
 PRACTICE_GAMES = 500      # picked: games against itself per "practise"
 
@@ -101,6 +102,7 @@ class Talk:
         self.sketches: Path | None = None      # folder of people's sketches, one file a thing
         self.guesser = G.Guesser(state / "game_guess.npz")
         self.game: tuple | None = None      # (lowest, highest, place guessed, guesses made) while a person holds the number
+        self.last_practice: float | None = None      # average of the round before: unchanged means it has stopped learning
         self.game_on = state / "game_on"      # tells whoever types lessons to wait
         self.game_on.unlink(missing_ok=True)
 
@@ -139,7 +141,7 @@ class Talk:
         """Every word with a letter in it (numbers are not asked about), once; the list of what is known is the memory itself."""
         for w in S.words(sentence):
             if any(c.isalpha() for c in w):
-                self.unknown += [q for q in (f"what does {w} mean?", f"what means the same as {w}?") if q not in self.unknown and self._lookup(q) is None]
+                self.unknown += [q for q in (f"what does {w} mean?", f"what means the same as {w}?", f"what is the opposite of {w}?") if q not in self.unknown and self._lookup(q) is None]
 
     # -- likeness -----------------------------------------------------------------------------------------------------------------------------
     def held(self) -> list[tuple[str, str]]:
@@ -457,16 +459,18 @@ class Talk:
             if answer == "stop":
                 self._end_game("We stopped the game.")
             elif answer == "yes":
-                self.guesser.learn(left, place, 0)
-                self.guesser.games += 1
-                self.guesser.save()
+                if not self._has_rule():
+                    self.guesser.learn(left, place, 0)
+                    self.guesser.games += 1
+                    self.guesser.save()
                 self._end_game(f"Got it: {guess}, in {made} tries.")
             else:
                 low, high = G.Guesser.narrowed(low, high, guess, answer)
                 if low > high:
                     self._end_game("No number is left that fits those answers. Let us start again.")
                 else:
-                    self.guesser.learn(left, place, high - low + 1)
+                    if not self._has_rule():
+                        self.guesser.learn(left, place, high - low + 1)
                     self._guess(low, high, made + 1)
             return True
         if PRACTISE.match(sentence):
@@ -480,19 +484,79 @@ class Talk:
             self.say("System", f"A game to show you, the number is {secret} (it is not told):")
             for line in self.guesser.show(secret):
                 self.say("System", line)
-            self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {G.LOW + self.guesser.place(G.N)}.")
+            opening = G.LOW + self.guesser.place(G.N)
+            self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {opening}.")
+            if self._has_rule():
+                self._show_rule()
+            elif self.last_practice == round(average, 4):      # no longer improving (the first guess may still swap between equals)
+                self._find_rule(average)
+            self.last_practice = round(average, 4)
             return True
-        if PLAY.match(sentence):
-            self.say("System", f"Think of a number from {G.LOW} to {G.HIGH}. After each guess say higher, lower or yes.")
-            self._guess(G.LOW, G.HIGH, 1)
+        play = PLAY.match(sentence)
+        if play:
+            low, high = (int(play.group(1)), int(play.group(2))) if play.group(1) else (G.LOW, G.HIGH)
+            if low >= high or (not self._has_rule() and (low, high) != (G.LOW, G.HIGH)):
+                self.say("System", f"I only know {G.LOW} to {G.HIGH} so far.")
+                return True
+            self.say("System", f"Think of a number from {low} to {high}. After each guess say higher, lower or yes.")
+            self._guess(low, high, 1)
             return True
         return False
 
+    def _has_rule(self) -> bool:
+        return self.skills.line("guess", 0) is not None
+
+    def _by_rule(self, low: int, high: int) -> int | None:
+        """The guess the saved skill gives, run by the skill machine like any other skill."""
+        report = S.step_on(self.skills, S.start("guess", [str(low), str(high)]))
+        got = report.get("value") if report["state"] == "done" else None
+        return int(got) if got and got.isdigit() and low <= int(got) <= high else None
+
+    def _find_rule(self, as_good_as: float) -> None:
+        self.say("System", "My practice has stopped changing. Looking for a rule that does as well, using what I can already do.")
+        found = R.search(as_good_as, G.LOW, G.HIGH, learned=self.guesser.place)
+        if found is None:
+            self.say("System", "I found no short rule yet.")
+            return
+        formula, average = found
+        skill = R.as_skill(formula)
+        if not (self.skills.learn(skill["skill"], assemble({"slots": skill["slots"], "lines": skill["lines"]}))
+                and all(self.skills.learn_shape(row) for row in assemble_shapes(skill, skill["skill"]))):
+            self.say("System", "I found a rule but could not save it: " + "; ".join(self.skills.refused[-2:]))
+            return
+        self.skills.save(self.state / "skills.npz")
+        self.say("System", f"I found one: guess {R.words(formula)}, {average:.2f} tries on average. I saved it as my own skill \"guess\".")
+        self._show_rule()
+
+    def _show_rule(self) -> None:
+        """A game on a range it never practised, every guess from the saved skill."""
+        low, high = 0, 1000
+        secret = int(np.random.default_rng(self.guesser.games).integers(low, high + 1))
+        self.say("System", f"Trying my skill on {low} to {high}, which I never practised. The number is {secret} (it is not told):")
+        for n in range(1, 30):
+            guess = self._by_rule(low, high)
+            if guess is None:
+                self.say("System", f"  My skill did not give a guess for {low} to {high}.")
+                return
+            answer = "yes" if guess == secret else "higher" if secret > guess else "lower"
+            self.say("System", f"  Guess {n}: {guess}  (it can be {low} to {high})  -> {answer}")
+            if guess == secret:
+                return
+            low, high = G.Guesser.narrowed(low, high, guess, answer)
+
     def _guess(self, low: int, high: int, made: int) -> None:
-        place = self.guesser.place(high - low + 1)
+        if self._has_rule():
+            guess = self._by_rule(low, high)
+            if guess is None:
+                self._end_game(f"My skill did not give a guess for {low} to {high}.")
+                return
+            place = guess - low
+            self.say("System", f"  It can be {low} to {high}; my skill \"guess\" gives {guess}.")
+        else:
+            place = self.guesser.place(high - low + 1)
+            self.say("System", f"  It can be {low} to {high}; {self.guesser.why(low, high, place)}.")
         self.game = (low, high, place, made)
         self.game_on.touch()
-        self.say("System", f"  It can be {low} to {high}; {self.guesser.why(low, high, place)}.")
         self.say("System says", f"Guess {made}: {low + place}?")
 
     def _end_game(self, words: str) -> None:

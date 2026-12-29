@@ -44,3 +44,7 @@ skill instead of a reply. The one who hears keeps it and runs it on every senten
 ## When the question says a skill needs something
 
 Answer with `{"say": "..."}` in exactly the reply shape the question shows, for example `write 2 carry 1`. Teach only what is asked.
+
+## "what is the opposite of X?"
+
+Answer with the one plain word that means the opposite of X, or "nothing" when it has none (most names of things have none): {"say": "cold"}.
