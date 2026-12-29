@@ -24,6 +24,7 @@ from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from src.closed_loop.word_company import WordCompany
 from examples.closed_loop_draw.speech import Speech
 from src.closed_loop import skills as S
+from src.closed_loop.found import Found
 from src.closed_loop.names import Plug
 
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
@@ -61,6 +62,8 @@ class Talk:
         self._load(self.speech, "words")
         self.skills = S.SkillMemory()      # skill lines, shapes and the facts skills recall: apart from the sentence memory
         self.skills.load(state / "skills.npz")
+        self.found = self.skills.found = Found()      # what it worked out itself: apart from everything taught
+        self.found.load(state / "found.npz")
         self.company = WordCompany()      # likeness: a statistic over stored sentences, apart from the exact memories
         if not self.company.load(state / "company.npz"):
             for sentence, reply in self.held():
@@ -129,6 +132,15 @@ class Talk:
         """Only a newly taught sentence counts: practising a held one again adds nothing."""
         self.company.add(sentence, reply)
         self.company.save(self.state / "company.npz")
+        self.found.changed("fact", sentence)      # taught in a sentence: what relied on it, or on not having it, is out of date
+        self._found_save()
+
+    def _found_save(self) -> None:
+        for why in self.found.refused:
+            self.say("System", f"Not saved: {why}")
+        self.found.refused.clear()
+        if self.found.dirty:
+            self.found.save(self.state / "found.npz")
 
     def _like(self, sentence: str) -> bool:
         """A question about a word's company that is not held whole and that it can answer by itself. No teacher, nothing stored."""
@@ -154,7 +166,14 @@ class Talk:
             return False
         fits = S.match(self.skills, sentence)
         if not fits:
-            return False
+            reply = self.found.get(sentence)      # nothing taught answers or fits
+            if reply is None:
+                return False
+            self.kind, self.word, self.saying = "say", sentence, reply
+            self.teacher, self.canvas, self.taught_words = None, None, ""
+            self.say("System", "I worked this out before.")
+            self.say("System says", reply)
+            return True
         self.kind, self.word = "say", sentence
         self.teacher, self.canvas = None, None
         self.saying = self.taught_words = ""
@@ -179,6 +198,8 @@ class Talk:
         self.kind = "say"
         self.say("System", f"This fits my skill \"{skill}\" with {', '.join(inputs.values()) or 'nothing'}. Working it out.")
         self.run, self.told = S.start(skill, inputs), 0
+        self.found.use(self.run, "fact", self.word)      # it was not taught the answer itself
+        self.found.use(self.run, "shapes", "")
         self._run_on()
 
     def _reply(self, sentence: str) -> str:
@@ -201,14 +222,21 @@ class Talk:
 
     def _run_on(self) -> None:
         r = S.step_on(self.skills, self.run)
-        while r["state"] == "ask" and self._known(r["question"]):      # told it in a sentence: the sentence memory holds it, no copy is made
-            reply = self._reply(r["question"])
+        while r["state"] == "ask":      # told it in a sentence (the sentence memory holds it, no copy is made), or worked out before
+            q = r["question"]
+            known = self._known(q)
+            reply = self._reply(q) if known else self.found.get(q) if q != self.word else None
+            if reply is None:
+                break
+            if not known:
+                self.run.setdefault("found", []).append(q)
             if S.answer(self.run, r, lambda _: S.pack_text(reply)):
                 break
             self.run.setdefault("held", []).append(r["question"])
             r = S.step_on(self.skills, self.run)
         for sentence, reply, heard in self.run["recalls"][self.told:]:
-            self.say("System", f"  {'the teacher told me' if heard and sentence not in self.run.get('held', ()) else 'I remember'}: {sentence} -> {reply}")
+            how = "I worked out before" if sentence in self.run.get("found", ()) else "the teacher told me" if heard and sentence not in self.run.get("held", ()) else "I remember"
+            self.say("System", f"  {how}: {sentence} -> {reply}")
         self.told = len(self.run["recalls"])
         if r["state"] == "ask":
             self.asked, self.guess = r, self._guess(r) if GUESS_GAPS else None
@@ -223,7 +251,7 @@ class Talk:
                                f"Answer {{\"say\": \"...\"}} or {{\"dont_know\": true}} as %s.json in this folder.",
                                f"My skill \"{r['skill']}\" needs: {r['question']}. I don't know it, so I am asking the teacher.")
             return
-        self.run_recalls, self.run = self.run["recalls"], None
+        done, self.run_recalls, self.run = self.run, self.run["recalls"], None
         if r["state"] == "failed":
             self.say("System", f"I stopped the skill \"{r['skill']}\" at line {r['line']}: {r['reason']}. Slots: {[v for v in r['slots'] if v]}. Nothing was stored.")
             return
@@ -232,9 +260,12 @@ class Talk:
         if r["learned"]:
             self.skills.save(self.state / "skills.npz")
             for sentence, reply, heard in self.run_recalls:
-                if heard and not self._known(sentence):
+                if heard and sentence not in done.get("held", ()) and not self._known(sentence):
                     self._company_add(sentence, reply)
         answer = r["value"] or ""
+        if answer and self.word not in done["heard"] and self.skills.fact(self.word) is None and not self._known(self.word):
+            self.found.put(self.word, answer, done)
+        self._found_save()
         self.say("System", f"Worked out in {r['steps']} steps.")
         self.saying = answer
         self.say("System says", answer)
