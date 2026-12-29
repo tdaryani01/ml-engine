@@ -1,0 +1,48 @@
+import json
+from pathlib import Path
+
+from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
+from src.closed_loop import skills as S
+
+HERE = Path(__file__).with_name("skills")
+
+
+def memory(facts):
+    m = S.SkillMemory()
+    for name in ("is", "kind"):
+        d = json.loads((HERE / f"{name}.skill.json").read_text())
+        assert m.learn(name, assemble(d))
+        for row in assemble_shapes(d, name):
+            assert m.learn_shape(row)
+    for q, r in facts.items():
+        assert m.teach(q, r)
+    return m
+
+
+def walk(m, sentence):
+    (skill, inputs), = S.match(m, sentence)
+    run = S.start(skill, inputs)
+    return S.step_on(m, run)
+
+
+FACTS = {"what is ice usually?": "hard cold", "what is the opposite of hot?": "cold", "what is the opposite of soft?": "hard",
+         "what kind of thing is dog?": "animal", "what kind of thing is animal?": "thing", "what kind of thing is thing?": "nothing"}
+
+
+def test_is_walks_facts_to_yes_and_no_and_otherwise_asks_the_whole_question():
+    m = memory(FACTS)
+    assert walk(m, "is ice cold?")["value"] == "yes"
+    assert walk(m, "is ice hot?")["value"] == "no"
+    m.teach("what is the opposite of wet?", "dry")
+    r = walk(m, "is ice wet?")
+    assert (r["state"], r["question"]) == ("ask", "is ice wet?")
+
+
+def test_kind_walks_up_and_a_missing_fact_is_a_one_word_gap():
+    m = memory(FACTS)
+    assert walk(m, "is a dog an animal?")["value"] == "yes"
+    assert walk(m, "is a dog a thing?")["value"] == "yes"
+    assert walk(m, "is a dog a fruit?")["question"] == "is a dog a fruit?"
+    r = walk(m, "is a cat an animal?")
+    text, word = S.gap(m, r)
+    assert (r["question"], word, S.filled(text, "dog")) == ("what kind of thing is cat?", "cat", "what kind of thing is dog?")

@@ -65,6 +65,7 @@ class Talk:
             for sentence, reply in self.held():
                 self.company.add(sentence, reply)
         self.run: dict | None = None      # the skill run in hand
+        self.guess: tuple[str, str] | None = None      # (word it came from, reply) offered for the fact being asked about
         self.asked: dict = {}
         self.choices: list = []
         self.told = self.run_number = 0
@@ -179,19 +180,47 @@ class Talk:
         self.run, self.told = S.start(skill, inputs), 0
         self._run_on()
 
+    def _reply(self, sentence: str) -> str:
+        return decode(self.speech.names.read(self.system.labels.words["say:" + sentence])[1])
+
+    def _guess(self, r: dict) -> tuple[str, str] | None:
+        """A fact is missing about one word: (the nearest word by company that has that fact, its reply). A try only; the teacher decides."""
+        found = S.gap(self.skills, r)
+        if found is None:
+            return None
+        text, word = found
+        have = {}
+        for w in self.company.sums:
+            q = S.filled(text, w)
+            reply = None if w == word else self.skills.fact(q) if not self._known(q) else self._reply(q)
+            if reply is not None:
+                have[w] = reply
+        near = self.company.nearest(word, "goes", 1, among=have)
+        return (near[0][0], have[near[0][0]]) if near else None
+
     def _run_on(self) -> None:
         r = S.step_on(self.skills, self.run)
+        while r["state"] == "ask" and self._known(r["question"]):      # told it in a sentence: the sentence memory holds it, no copy is made
+            reply = self._reply(r["question"])
+            if S.answer(self.run, r, lambda _: S.pack_text(reply)):
+                break
+            self.run.setdefault("held", []).append(r["question"])
+            r = S.step_on(self.skills, self.run)
         for sentence, reply, heard in self.run["recalls"][self.told:]:
-            self.say("System", f"  {'the teacher told me' if heard else 'I remember'}: {sentence} -> {reply}")
+            self.say("System", f"  {'the teacher told me' if heard and sentence not in self.run.get('held', ()) else 'I remember'}: {sentence} -> {reply}")
         self.told = len(self.run["recalls"])
         if r["state"] == "ask":
-            self.asked = r
+            self.asked, self.guess = r, self._guess(r)
+            tries = ""
+            if self.guess is not None:
+                self.say("System tries", f"{r['question']} -> {self.guess[1]} (as for {self.guess[0]})")
+                tries = f"It tries: {self.guess[1]}\nIf that is right answer {{\"yes\": true}}, otherwise say what is right.\n"
             self._put_question("fact", f"what do you say when you hear: {r['question']}",
-                               f"Skill \"{r['skill']}\" needs this at line {r['line']}. Its reply must have the shape: {r['shape']}\n"
+                               tries + f"Skill \"{r['skill']}\" needs this at line {r['line']}. Its reply must have the shape: {r['shape']}\n"
                                f"Answer {{\"say\": \"...\"}} or {{\"dont_know\": true}} as %s.json in this folder.",
                                f"My skill \"{r['skill']}\" needs: {r['question']}. I don't know it, so I am asking the teacher.")
             return
-        self.run = None
+        self.run_recalls, self.run = self.run["recalls"], None
         if r["state"] == "failed":
             self.say("System", f"I stopped the skill \"{r['skill']}\" at line {r['line']}: {r['reason']}. Slots: {[v for v in r['slots'] if v]}. Nothing was stored.")
             return
@@ -199,6 +228,9 @@ class Talk:
             self.say("System", f"Not saved: {why}")
         if r["learned"]:
             self.skills.save(self.state / "skills.npz")
+            for sentence, reply, heard in self.run_recalls:
+                if heard and not self._known(sentence):
+                    self._company_add(sentence, reply)
         answer = r["value"] or ""
         self.say("System", f"Worked out in {r['steps']} steps.")
         self.saying = answer
@@ -252,6 +284,8 @@ class Talk:
                 self.say("System", "I was not told which skill to use. I did nothing.")
         else:
             said = d.get("say") if isinstance(d, dict) else None
+            if isinstance(d, dict) and d.get("yes") and self.guess is not None:
+                said = self.guess[1]
             why = S.answer(self.run, self.asked, lambda _: None if said is None else S.pack_text(" ".join(str(said).lower().split())))
             if why:
                 self.run = None

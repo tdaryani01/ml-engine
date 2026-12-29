@@ -274,6 +274,20 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
     return None
 
 
+def gap(memory: SkillMemory, report: dict) -> tuple[list[int], str] | None:
+    """The question a run paused on, as its line's text and the one word put into it. None when the line has no hole, or more than one."""
+    row = memory.line(report["skill"], report["line"])
+    _, text, _ = unpack(row)
+    holes = [c - HOLE for c in text if c >= HOLE]
+    word = report["slots"][holes[0]] if len(holes) == 1 else None
+    return None if word is None else (text, word)
+
+
+def filled(text: list[int], word: str) -> str:
+    """A line's one-hole text with ``word`` in the hole."""
+    return "".join(word if c >= HOLE else chr(c) for c in text)
+
+
 def step_on(memory: SkillMemory, run: dict) -> dict[str, Any]:
     """Run until it says something ("done"), needs a fact ("ask") or is stopped ("failed"). Facts are written only on "done"."""
     while True:
@@ -291,7 +305,7 @@ def step_on(memory: SkillMemory, run: dict) -> dict[str, Any]:
             continue
         if report["state"] == "done":
             before = len(memory.refused)
-            kept = sum(memory.teach(sentence, reply) for sentence, reply in run["heard"].items())
+            kept = sum(memory.teach(sentence, reply) for sentence, reply in run["heard"].items() if sentence not in run.get("held", ()))
             report.update(steps=run["steps"], learned=kept, not_written=memory.refused[before:])
         return report
 
