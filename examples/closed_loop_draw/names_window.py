@@ -212,6 +212,8 @@ class Talk:
         self.told = len(self.run["recalls"])
         if r["state"] == "ask":
             self.asked, self.guess = r, self._guess(r) if GUESS_GAPS else None
+            if r["question"] == self.word:
+                self.say("System", "I looked and could not show it either way.")
             tries = ""
             if self.guess is not None:
                 self.say("System tries", f"{r['question']} -> {self.guess[1]} (as for {self.guess[0]})")

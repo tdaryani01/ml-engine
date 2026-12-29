@@ -26,7 +26,10 @@ def walk(m, sentence):
 
 
 FACTS = {"what is ice usually?": "hard cold", "what is the opposite of hot?": "cold", "what is the opposite of soft?": "hard",
-         "what kind of thing is dog?": "animal", "what kind of thing is animal?": "thing", "what kind of thing is thing?": "nothing"}
+         "what kind of thing is dog?": "animal", "what kind of thing is animal?": "thing", "what kind of thing is thing?": "nothing",
+         "what is animal never?": "plant tool", "what is dog never?": "nothing", "what is thing never?": "nothing", "what is rose never?": "nothing",
+         "what kind of thing is rose?": "flower", "what kind of thing is flower?": "plant", "what kind of thing is plant?": "thing", "what is flower never?": "nothing",
+         "what is plant never?": "animal"}
 
 
 def test_is_walks_facts_to_yes_and_no_and_otherwise_asks_the_whole_question():
@@ -42,7 +45,25 @@ def test_kind_walks_up_and_a_missing_fact_is_a_one_word_gap():
     m = memory(FACTS)
     assert walk(m, "is a dog an animal?")["value"] == "yes"
     assert walk(m, "is a dog a thing?")["value"] == "yes"
+    assert walk(m, "is a dog a fruit?")["question"] == "what kind of thing is fruit?"      # the other chain is walked too, for an exclusion
+    m.teach("what kind of thing is fruit?", "nothing")
     assert walk(m, "is a dog a fruit?")["question"] == "is a dog a fruit?"
     r = walk(m, "is a cat an animal?")
     text, word = S.gap(m, r)
     assert (r["question"], word, S.filled(text, "dog")) == ("what kind of thing is cat?", "cat", "what kind of thing is dog?")
+
+
+def test_opposites_are_a_list():
+    m = memory(FACTS)
+    m.teach("what is the opposite of dim?", "bright dark")
+    m.teach("what is lamp usually?", "warm bright")
+    assert walk(m, "is lamp dim?")["value"] == "no"
+
+
+def test_kind_says_no_only_from_an_exclusion_up_the_chains():
+    m = memory(FACTS)
+    assert walk(m, "is a dog a plant?")["value"] == "no"
+    assert walk(m, "is a dog a flower?")["value"] == "no"      # flower is a plant, and an animal is never a plant
+    assert walk(m, "is a rose an animal?")["value"] == "no"
+    m.teach("what is animal never?", "nothing")
+    assert walk(m, "is a dog a plant?")["question"] == "is a dog a plant?"

@@ -4,7 +4,12 @@
   "x",
   "y",
   "k",
-  "n"
+  "n",
+  "a",
+  "b",
+  "ex",
+  "e",
+  "m"
  ],
  "shapes": [
   "is a [x] a [y]?",
@@ -28,19 +33,19 @@
    "if_equal",
    "n",
    "[y]",
-   9
+   28
   ],
   [
    "if_equal",
    "n",
    "nothing",
-   11
+   8
   ],
   [
    "if_equal",
    "n",
    "[x]",
-   11
+   8
   ],
   [
    "set",
@@ -60,13 +65,131 @@
    1
   ],
   [
+   "set",
+   "a",
+   ""
+  ],
+  [
+   "put",
+   "x",
+   "a",
+   "back"
+  ],
+  [
+   "recall",
+   "what is [a] never?",
+   "[ex]"
+  ],
+  [
+   "take",
+   "ex",
+   "e",
+   "word",
+   "front"
+  ],
+  [
+   "if_empty",
+   "e",
+   22
+  ],
+  [
+   "set",
+   "b",
+   ""
+  ],
+  [
+   "put",
+   "y",
+   "b",
+   "back"
+  ],
+  [
+   "if_equal",
+   "e",
+   "[b]",
+   30
+  ],
+  [
+   "recall",
+   "what kind of thing is [b]?",
+   "[m]"
+  ],
+  [
+   "if_equal",
+   "m",
+   "nothing",
+   11
+  ],
+  [
+   "if_equal",
+   "m",
+   "[y]",
+   11
+  ],
+  [
+   "set",
+   "b",
+   ""
+  ],
+  [
+   "put",
+   "m",
+   "b",
+   "back"
+  ],
+  [
+   "if_equal",
+   "b",
+   "[b]",
+   15
+  ],
+  [
+   "recall",
+   "what kind of thing is [a]?",
+   "[m]"
+  ],
+  [
+   "if_equal",
+   "m",
+   "nothing",
+   32
+  ],
+  [
+   "if_equal",
+   "m",
+   "[x]",
+   32
+  ],
+  [
+   "set",
+   "a",
+   ""
+  ],
+  [
+   "put",
+   "m",
+   "a",
+   "back"
+  ],
+  [
+   "if_equal",
+   "a",
+   "[a]",
+   10
+  ],
+  [
+   "set",
+   "n",
+   "yes"
+  ],
+  [
    "stop",
    "n"
   ],
   [
    "set",
    "n",
-   "yes"
+   "no"
   ],
   [
    "stop",
