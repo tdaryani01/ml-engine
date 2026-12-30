@@ -1,0 +1,40 @@
+"""The way back, kept as facts in the same memory: what is heard is also filed under the word of the reply, numbered, so a skill can reach
+"something that once had this word" by whole key. Which word is the thing and which the property is not said anywhere else.
+
+A route is a list of steps (sentence form, direction): "f" asks the form about the current word, "b" takes any one thing that had the current word
+as that form's reply. ``as_skill`` writes a route as ordinary skill lines."""
+from __future__ import annotations
+
+
+def hear(memory, forms: list[str], form: int, subject: str, reply: str) -> bool:
+    """Teach the sentence and its way back."""
+    held = memory.fact(f"count {form} {reply}")
+    k = 0 if held is None else int(held)
+    return (memory.teach(forms[form].format(subject), reply) and memory.teach(f"link {form} {reply} {k}", subject)
+            and memory.teach(f"count {form} {reply}", str(k + 1)))
+
+
+def as_skill(forms: list[str], route: list[tuple[int, str]], asked: str, name: str) -> dict:
+    """``asked``: the sentence pattern the skill answers, with {} where the word goes."""
+    lines: list[list] = [["put", "x", "cur", "back"]]
+    ends: list[int] = []      # lines that jump to "nothing"
+
+    def on_empty(slot: str) -> None:
+        ends.append(len(lines))
+        lines.append(["if_empty", slot, 0])
+
+    for form, way in route:
+        if way == "f":
+            lines.append(["quiet", forms[form].format("[cur]"), "[nxt]"])
+        else:
+            lines.append(["quiet", f"count {form} [cur]", "[n]"])
+            on_empty("n")
+            lines.append(["pick", "n", "k", "number"])
+            lines.append(["quiet", f"link {form} [cur] [k]", "[nxt]"])
+        lines += [["set", "cur", ""], ["put", "nxt", "cur", "back"]]
+        on_empty("cur")
+    lines.append(["stop", "cur"])
+    for i in ends:
+        lines[i][-1] = len(lines)
+    lines += [["set", "cur", "nothing"], ["stop", "cur"]]
+    return {"skill": name, "slots": ["x", "cur", "nxt", "n", "k"], "shapes": [asked.format("[x]")], "lines": lines}

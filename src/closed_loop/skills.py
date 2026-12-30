@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import re
 from typing import Any
 
@@ -21,7 +22,7 @@ NO_SLOT = 255
 SLOTS = 16
 D_KEY, WIDTH, SCALE = 64, 1024, 2.0      # as the sentence memory
 MAX_STEPS, MAX_SLOT, MAX_DEPTH = 500_000, 256, 32      # safety limits of one run: moves (called skills included), characters in a slot, skills inside skills
-SET, TAKE, PUT, RECALL, IF_EMPTY, IF_EQUAL, DO, STOP = range(1, 9)
+SET, TAKE, PUT, RECALL, IF_EMPTY, IF_EQUAL, DO, STOP, QUIET, KEEP, PICK = range(1, 12)
 CHAR, WORD = 0, 1
 FRONT, BACK = 0, 1
 
@@ -236,6 +237,11 @@ def start(skill: str, inputs: list[str] | dict[int, str]) -> dict:
     return {"stack": [_frame(skill, given)], "steps": 0, "heard": {}, "recalls": []}
 
 
+def pick(seed, n: int, size: int) -> int:
+    """The ``n``th pick of a run: a whole number below ``size``. The same run picks the same again after a pause."""
+    return random.Random(f"{seed}:{n}").randrange(size)
+
+
 class _Stop(Exception):
     pass
 
@@ -309,6 +315,28 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
             memory.found.use(run, "fact", sentence)
             if sentence in run.get("found", ()):
                 memory.found.use(run, "found", sentence)
+    elif op == QUIET:      # recall without asking: nothing held empties the slots
+        sentence = _fill(text1, slots)
+        reply = memory.fact(sentence)
+        if reply is None:
+            reply = run["heard"].get(sentence)
+        fitted = {c - HOLE: None for c in text2 if c >= HOLE} if reply is None else _fit(text2, reply)
+        for k, v in fitted.items():
+            slots[k] = v
+        if reply is not None and memory.found is not None:
+            memory.found.use(run, "fact", sentence)
+    elif op == KEEP:      # written with the heard facts, only if the run finishes
+        if slots[a] is not None:
+            run["heard"][_fill(text1, slots)] = slots[a]
+    elif op == PICK:      # one word of a slot, or one whole number below the number in it
+        held = (slots[a] or "").split()
+        size = len(held) if unit == WORD else int(held[0]) if len(held) == 1 and held[0].isdigit() else 0
+        if not size:
+            slots[b] = None
+        else:
+            n = run["picks"] = run.get("picks", 0) + 1
+            chosen = pick(run.get("seed", 0), n, size)
+            slots[b] = held[chosen] if unit == WORD else str(chosen)
     elif op == IF_EMPTY:
         goto = target if slots[a] is None else goto
     elif op == IF_EQUAL:
