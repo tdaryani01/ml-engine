@@ -5,6 +5,8 @@ A route is a list of steps (sentence form, direction): "f" asks the form about t
 as that form's reply. ``as_skill`` writes a route as ordinary skill lines."""
 from __future__ import annotations
 
+import re
+
 
 def hear(memory, forms: list[str], form: int, subject: str, reply: str) -> bool:
     """Teach the sentence and its way back."""
@@ -66,3 +68,28 @@ def as_word_skill(forms: list[str], route: list[tuple[int, str]], asked: str, na
         if line[0] == "if_empty":
             line[-1] = moved[line[-1]]
     return {**skill, "lines": out}
+
+
+USUALLY = 0      # the form number the ways back of "what is X usually?" are filed under: the one her "name it" skill reads
+
+
+def file_back(memory, sentence: str, reply: str) -> bool | None:
+    """A newly taught "what is X usually?": the fact and a way back from each word, each way filed once however often this is called.
+    None: not that kind of sentence, or nothing new. False: the memory refused a write."""
+    m = re.fullmatch(r"what is ([a-z]+) usually\?", sentence)
+    words = [w for w in dict.fromkeys(re.findall(r"[a-z]+", reply.lower())) if w not in ("nothing", "yes", "no")]
+    if m is None or not words:
+        return None
+    thing, changed = m[1], False
+    if memory.fact(sentence) != " ".join(words):
+        if not memory.teach(sentence, " ".join(words)):
+            return False
+        changed = True
+    for word in words:
+        n = int(memory.fact(f"count {USUALLY} {word}") or 0)
+        if any(memory.fact(f"link {USUALLY} {word} {k}") == thing for k in range(n)):
+            continue
+        if not (memory.teach(f"link {USUALLY} {word} {n}", thing) and memory.teach(f"count {USUALLY} {word}", str(n + 1))):
+            return False
+        changed = True
+    return True if changed else None

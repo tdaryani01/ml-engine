@@ -1,4 +1,4 @@
-from examples.closed_loop_draw.links import as_skill, hear
+from examples.closed_loop_draw.links import as_skill, file_back, hear
 from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from src.closed_loop import skills as S
 
@@ -38,3 +38,13 @@ def test_keep_writes_only_when_the_run_ends():
     m = _memory()
     report = _run(m, {"skill": "k", "slots": ["x", "y"], "lines": [["set", "y", "red"], ["keep", "what is [x]?", "y"], ["stop", "y"]]}, "sky")
     assert report["value"] == "red" and m.fact("what is sky?") == "red"
+
+
+def test_a_way_back_is_filed_once_even_when_the_fact_is_already_held():
+    m = S.SkillMemory()
+    assert m.teach("what is bim usually?", "tall long")      # held already, with no way back yet
+    assert file_back(m, "what is bim usually?", "tall long") is True
+    assert file_back(m, "what is bim usually?", "Tall, long.") is None
+    assert file_back(m, "what is dak usually?", "long") is True
+    assert m.fact("count 0 long") == "2" and m.fact("link 0 long 1") == "dak" and m.fact("count 0 tall") == "1"
+    assert file_back(m, "what does bim mean?", "moss") is None

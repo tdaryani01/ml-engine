@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from examples.closed_loop_draw.links import file_back
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw import number_game as G
@@ -171,6 +172,11 @@ class Talk:
         """Only a newly taught sentence counts: practising a held one again adds nothing."""
         self.company.add(sentence, reply)
         self.company.save(self.state / "company.npz")
+        filed = file_back(self.skills, sentence, reply)      # so a thing can be found again from the words it usually is
+        if filed:
+            self.skills.save(self.state / "skills.npz")
+        elif filed is False:
+            self.say("System", f"Not saved: {self.skills.refused[-1]}")
         self.found.changed("fact", sentence)      # taught in a sentence: what relied on it, or on not having it, is out of date
         self._found_save()
 
