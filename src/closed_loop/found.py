@@ -52,6 +52,12 @@ class Found:
 
     # -- found replies
     def get(self, question: str, _seen: frozenset = frozenset()) -> str | None:
+        try:      # a nearly full block can claim a key it never held: what comes back is junk, and junk is "not held"
+            return self._get(question, _seen)
+        except (ValueError, IndexError):
+            return None
+
+    def _get(self, question: str, _seen: frozenset) -> str | None:
         head = self.pool._read(f"found\0{question}")
         if head is None or question in _seen:
             return None
@@ -84,7 +90,7 @@ class Found:
         names = [f"found\0{question}"] + [f"found\0{question}\0{i}" for i in range(len(used))]
         new = sum(self.pool._read(k) is None for k in names)
         if new > self.pool.room():
-            self.refused.append(f"the memory for what I worked out is full ({self.pool.model.covered} of {self.pool.model.width}): {question!r} not kept")
+            self.refused.append(f"the memory for what I worked out is full ({self.pool.used()} of {self.pool.size()}): {question!r} not kept")
             return False
         for name, row in zip(names[1:] + names[:1], deps + [head]):      # the head last
             if not self.pool._write(name, row + [0] * (S.ROW - len(row))):
@@ -95,17 +101,17 @@ class Found:
         return True
 
     # -- on disk: the matrices only
+    def grow(self, width: int) -> None:
+        self.pool.grow(width)
+        self.stamps.grow(width)
+
     def save(self, path) -> None:
-        out = {}
-        for stem, m in (("pool", self.pool.model), ("stamps", self.stamps.model)):
-            out.update({f"{stem}_W": m.W, f"{stem}_P": m.P, f"{stem}_S": m.S, f"{stem}_writes": m.writes, f"{stem}_covered": m.covered})
-        np.savez(f"{path}.tmp.npz", **out)
+        np.savez(f"{path}.tmp.npz", **self.pool.arrays("pool_"), **self.stamps.arrays("stamps_"))
         os.replace(f"{path}.tmp.npz", path)
         self.dirty = False
 
     def load(self, path) -> None:
         if os.path.exists(path):
             z = np.load(path)
-            for stem, m in (("pool", self.pool.model), ("stamps", self.stamps.model)):
-                m.W[...], m.P[...], m.S[...] = z[f"{stem}_W"], z[f"{stem}_P"], z[f"{stem}_S"]
-                m.writes, m.covered = int(z[f"{stem}_writes"]), int(z[f"{stem}_covered"])
+            self.pool.restore(z, "pool_")
+            self.stamps.restore(z, "stamps_")

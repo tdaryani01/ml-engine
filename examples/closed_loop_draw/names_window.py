@@ -49,6 +49,7 @@ PRACTICE_GAMES = 500      # picked: games against itself per "practise"
 
 ROOT = re.compile(r"^\s*(?:(?:what is |find )?the (square|cube) root of|what number times itself is)\s+(\d{1,7})\s*[?.!]?\s*$", re.IGNORECASE)
 ROOT_TRIES = 50      # picked: a way that has not found it by then is given up
+MORE = 3072      # picked: room added beside the first 1024 of each skill-style memory
 FOR_HINTS = "what to use when told too big or too small"
 
 
@@ -87,10 +88,13 @@ class Talk:
         self._load(self.speech, "words")
         self.skills = S.SkillMemory()      # skill lines, shapes and the facts skills recall: apart from the sentence memory
         self.skills.load(state / "skills.npz")
+        self.skills.grow(MORE)
         self.found = self.skills.found = Found()      # what it worked out itself: apart from everything taught
         self.found.load(state / "found.npz")
+        self.found.grow(MORE)
         self.paths = S.SkillMemory()      # nudged paths kept word for word, until a second one like it shows which words are blanks
         self.paths.load(state / "paths.npz")
+        self.paths.grow(MORE)
         self.path: list = []      # [(small question, reply)] of the sentence being nudged
         self.nudges = 0
         self.company = WordCompany()      # likeness: a statistic over stored sentences, apart from the exact memories
