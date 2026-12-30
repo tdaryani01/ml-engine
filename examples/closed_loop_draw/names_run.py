@@ -104,6 +104,7 @@ class System:
         dist = lambda a, b: float(np.sqrt(np.mean((a - b) ** 2)))
         out, canvas = read()
         curve, canvases = [dist(out, tokens)], [canvas]
+        self.strokes = out      # what it draws now, for showing at any size
         other = [min((dist(out, o) for o in others.values()), default=None) if others else None]
         best, stall = curve[0], 0
         yield curve, canvas
@@ -111,6 +112,7 @@ class System:
             for _ in range(F.STEPS):
                 s.app.trainer.rollout_train(goal=goal, lr=s.lr, apply_updates=True)
             out, canvas = read()
+            self.strokes = out
             curve.append(dist(out, tokens)); canvases.append(canvas)
             other.append(min(dist(out, o) for o in others.values()) if others else None)
             if curve[-1] < best:

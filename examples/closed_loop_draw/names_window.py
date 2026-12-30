@@ -15,20 +15,47 @@ from pathlib import Path
 
 import numpy as np
 
+from examples.closed_loop_draw.links import file_back
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
+from examples.closed_loop_draw import number_game as G
+from examples.closed_loop_draw import game_rule as R
+from examples.closed_loop_draw import sketches as K
+from examples.closed_loop_draw.env import SoftCanvasEnv
 from examples.closed_loop_draw.name_sources import FileDropSource, SaySource
 from examples.closed_loop_draw.names_run import System, stall_gap
 from examples.closed_loop_draw.say_codec import decode, encode
 from examples.closed_loop_draw.skill_codec import assemble, assemble_shapes
 from src.closed_loop.word_company import WordCompany
 from examples.closed_loop_draw.speech import Speech
+from src.closed_loop import compose as C
+from src.closed_loop import nudge as N
 from src.closed_loop import skills as S
 from src.closed_loop.found import Found
 from src.closed_loop.names import Plug
 
+SHOWN = 256      # pixels a side of the pictures on screen; the network's own canvas stays as it was trained
+SHOWN_SIGMA = 0.025      # line width on screen only (picked by eye); the network's canvas keeps the session's
 WIDTH = 1024      # names typed by hand: room for 1024; the matrices then save in about 0.4 GB
 REQUEST = re.compile(r"^\s*(?:please\s+)?draw\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?([a-z0-9][a-z0-9 \-]{0,39}?)\s*(?:please)?\s*[.!?]*\s*$", re.I)
+
+
+REDRAW = re.compile(r"^\s*redraw\s+(?:(?:a|an|the)\s+)?([a-z][a-z ]*?)\s*[.!]?\s*$", re.IGNORECASE)
+
+
+PLAY = re.compile(r"^\s*(?:play |let's play )?(?:guess (?:my|a|the) number|the number game)(?:\s+between (\d{1,6}) and (\d{1,6}))?\s*[.!]?\s*$", re.IGNORECASE)
+PRACTISE = re.compile(r"^\s*practi[cs]e (?:the )?number game\s*[.!]?\s*$", re.IGNORECASE)
+PRACTICE_GAMES = 500      # picked: games against itself per "practise"
+
+
+ROOT = re.compile(r"^\s*(?:(?:what is |find )?the (square|cube) root of|what number times itself is)\s+(\d{1,7})\s*[?.!]?\s*$", re.IGNORECASE)
+ROOT_TRIES = 50      # picked: a way that has not found it by then is given up
+MORE = 3072      # picked: room added beside the first 1024 of each skill-style memory
+FOR_HINTS = "what to use when told too big or too small"
+
+
+SAME = re.compile(r"^what (?:means the same as (\w+)|does (\w+) mean)\??$")
+SUBJECT = re.compile(r"^what (?:kind of thing is (\w+)|is (\w+) (?:usually|like)|does (\w+) mean)\??$")
 
 
 def read_name(sentence: str) -> str | None:
@@ -62,8 +89,15 @@ class Talk:
         self._load(self.speech, "words")
         self.skills = S.SkillMemory()      # skill lines, shapes and the facts skills recall: apart from the sentence memory
         self.skills.load(state / "skills.npz")
+        self.skills.grow(MORE)
         self.found = self.skills.found = Found()      # what it worked out itself: apart from everything taught
         self.found.load(state / "found.npz")
+        self.found.grow(MORE)
+        self.paths = S.SkillMemory()      # nudged paths kept word for word, until a second one like it shows which words are blanks
+        self.paths.load(state / "paths.npz")
+        self.paths.grow(MORE)
+        self.path: list = []      # [(small question, reply)] of the sentence being nudged
+        self.nudges = 0
         self.company = WordCompany()      # likeness: a statistic over stored sentences, apart from the exact memories
         if not self.company.load(state / "company.npz"):
             for sentence, reply in self.held():
@@ -80,6 +114,12 @@ class Talk:
         self.started = self.teaching = False
         self.steps = None
         self.canvas = self.teacher = None
+        self.sketches: Path | None = None      # folder of people's sketches, one file a thing
+        self.guesser = G.Guesser(state / "game_guess.npz")
+        self.game: tuple | None = None      # (lowest, highest, place guessed, guesses made) while a person holds the number
+        self.last_practice: float | None = None      # average of the round before: unchanged means it has stopped learning
+        self.game_on = state / "game_on"      # tells whoever types lessons to wait
+        self.game_on.unlink(missing_ok=True)
 
     # -- kept across restarts: the matrices only, plus the word <-> label table beside the plug
     def _parts(self, system):
@@ -115,8 +155,8 @@ class Talk:
     def _note_words(self, sentence: str) -> None:
         """Every word with a letter in it (numbers are not asked about), once; the list of what is known is the memory itself."""
         for w in S.words(sentence):
-            if any(c.isalpha() for c in w) and w not in self.unknown and not self._known(f"what does {w} mean?"):
-                self.unknown.append(w)
+            if any(c.isalpha() for c in w):
+                self.unknown += [q for q in (f"what does {w} mean?", f"what means the same as {w}?", f"what is the opposite of {w}?") if q not in self.unknown and self._lookup(q) is None]
 
     # -- likeness -----------------------------------------------------------------------------------------------------------------------------
     def held(self) -> list[tuple[str, str]]:
@@ -132,6 +172,11 @@ class Talk:
         """Only a newly taught sentence counts: practising a held one again adds nothing."""
         self.company.add(sentence, reply)
         self.company.save(self.state / "company.npz")
+        filed = file_back(self.skills, sentence, reply)      # so a thing can be found again from the words it usually is
+        if filed:
+            self.skills.save(self.state / "skills.npz")
+        elif filed is False:
+            self.say("System", f"Not saved: {self.skills.refused[-1]}")
         self.found.changed("fact", sentence)      # taught in a sentence: what relied on it, or on not having it, is out of date
         self._found_save()
 
@@ -157,6 +202,92 @@ class Talk:
                 self.say("System says", self.saying)
                 return True
         return False
+
+    # -- nudges: the teacher asks something smaller instead of answering ----------------------------------------------------------------------
+    def _lookup(self, sentence: str) -> str | None:
+        """What she already has for a sentence: taught, told while working, worked out by a skill, or worked out by nudges."""
+        def plain(q):
+            if self._known(q):
+                return self._reply(q)
+            told = self.skills.fact(q)
+            return told if told is not None else self.found.get(q)
+        reply = plain(sentence)
+        if reply is None:
+            for q, path in N.held(self.paths, plain):
+                if S.words(q) == S.words(sentence):
+                    return path[-1][1]
+        return reply
+
+    def _nudged(self) -> bool:
+        """A nudge, or yes to what the nudges reached. False: any other answer."""
+        answer = self.drop / f"{self.ask_name}.json"
+        try:
+            d = json.loads(answer.read_text())
+        except (OSError, ValueError):
+            return False
+        if self.kind != "say" or not isinstance(d, dict):
+            return False
+        small = d.get("nudge")
+        if small is None and not (d.get("yes") is True and self.path):
+            return False
+        answer.rename(answer.with_suffix(f".used_{int(time.time())}"))
+        (self.drop / f"{self.ask_name}.question.txt").unlink(missing_ok=True)
+        if small is not None:
+            small = " ".join(str(small).lower().split())
+            reply = self._lookup(small)
+            self.nudges += 1
+            self.say("Teacher", f"think: {small}")
+            if reply is None:
+                self.say("System", "I don't remember that one.")
+            else:
+                self.path.append((small, reply))
+                self.say("System", f"  I remember: {small} -> {reply}")
+            how = "".join(f"You asked: {s} -> {r}\n" for s, r in self.path)
+            if self.path:
+                how += f"It tries: {self.path[-1][1]}\n"
+                self.say("System tries", self.path[-1][1])
+            more = 'or {"nudge": "a smaller question"}, ' if self.nudges < N.MAX_NUDGES else ""
+            self._ask(f"what do you say when you hear: {self.word}", how + f'Answer {{"yes": true}} if that try is right, {more}or {{"say": "..."}}, as {self.ask_name}.json')
+            return True
+        self.waiting = False
+        answer_said = self.path[-1][1]
+        self.say("Teacher", str(d.get("words") or "yes"))
+        self._keep_path()
+        self.say("System says", answer_said)
+        return True
+
+    def _keep_path(self) -> None:
+        """Keep how it got there, never the sentence with its answer."""
+        skill = None
+        for q, path in N.held(self.paths, self._lookup):
+            skill = N.generalize(q, path, self.word, self.path)
+            if skill is not None:
+                break
+        memory, skill, said = (self.skills, skill, "Two like this now: I kept the way to work it out") if skill else (self.paths, N.literal(self.word, self.path), "I kept the steps I took")
+        try:
+            lines, shapes = assemble({"slots": skill["slots"], "lines": skill["lines"]}), assemble_shapes(skill, skill["skill"])
+        except ValueError as e:
+            self.say("System", f"I could not keep those steps: {e}.")
+            return
+        if memory.learn(skill["skill"], lines) and all([memory.learn_shape(row) for row in shapes]):
+            memory.save(self.state / ("skills.npz" if memory is self.skills else "paths.npz"))
+            self.say("System", f"{said}: {skill['shapes'][0]}")
+        else:
+            self.say("System", f"Not saved: {memory.refused[-1] if memory.refused else 'no room'}")
+
+    def _learn_to_say(self, sentence: str, reply: str) -> None:
+        """Two taught replies of the same make: keep how to build them, as a skill."""
+        if S.match(self.skills, sentence):
+            return
+        skill = C.learn(sentence, reply, dict(self.held()))
+        if skill is None:
+            return
+        lines, shapes = assemble({"slots": skill["slots"], "lines": skill["lines"]}), assemble_shapes(skill, skill["skill"])
+        if self.skills.learn(skill["skill"], lines) and all([self.skills.learn_shape(row) for row in shapes]):
+            self.skills.save(self.state / "skills.npz")
+            self.say("System", f"Two sentences of one make: I kept how to build it for {skill['shapes'][0]}")
+        else:
+            self.say("System", f"Not saved: {self.skills.refused[-1] if self.skills.refused else 'no room'}")
 
     # -- skills -------------------------------------------------------------------------------------------------------------------------------
     def _route(self, sentence: str) -> bool:
@@ -348,6 +479,20 @@ class Talk:
             return
         if not sentence.strip():
             return
+        if self._game(sentence):
+            return
+        root = ROOT.match(sentence)
+        if root:
+            power = 3 if (root.group(1) or "").lower() == "cube" else 2
+            if power == 2 and self.skills.line("root", 0) is not None:
+                self._by_root(int(root.group(2)))
+                return
+            self._solve(int(root.group(2)), power)
+            return
+        redo = REDRAW.match(sentence)
+        if redo:
+            self._draw(" ".join(redo.group(1).lower().split()), again=True)
+            return
         word = read_name(sentence)
         if word is None:
             said = " ".join(sentence.lower().split())
@@ -359,13 +504,257 @@ class Talk:
         else:
             self._draw(word)
 
-    def _draw(self, word: str) -> None:
+    def _game(self, sentence: str) -> bool:
+        answer = sentence.strip().lower().rstrip(".!")
+        if self.game and answer in ("higher", "lower", "yes", "stop"):
+            low, high, place, made = self.game
+            left, guess = high - low + 1, low + place
+            if answer == "stop":
+                self._end_game("We stopped the game.")
+            elif answer == "yes":
+                if not self._has_rule():
+                    self.guesser.learn(left, place, 0)
+                    self.guesser.games += 1
+                    self.guesser.save()
+                self._end_game(f"Got it: {guess}, in {made} tries.")
+            else:
+                low, high = G.Guesser.narrowed(low, high, guess, answer)
+                if low > high:
+                    self._end_game("No number is left that fits those answers. Let us start again.")
+                else:
+                    if not self._has_rule():
+                        self.guesser.learn(left, place, high - low + 1)
+                    self._guess(low, high, made + 1)
+            return True
+        if PRACTISE.match(sentence):
+            rng = np.random.default_rng(self.guesser.games)
+            self.guesser.rng = np.random.default_rng(self.guesser.games + 1)
+            for _ in range(PRACTICE_GAMES):
+                self.guesser.play(int(rng.integers(G.LOW, G.HIGH + 1)))
+            self.guesser.save()
+            average, worst = self.guesser.measure()
+            secret = int(rng.integers(G.LOW, G.HIGH + 1))
+            self.say("System", f"A game to show you, the number is {secret} (it is not told):")
+            for line in self.guesser.show(secret):
+                self.say("System", line)
+            opening = G.LOW + self.guesser.place(G.N)
+            self.say("System", f"Worked out from {self.guesser.games} games: {average:.2f} tries on average, {worst} at worst. I open with {opening}.")
+            if self._has_rule():
+                self._show_rule()
+                self._ask_about("guess", ("what is the name of my skill guess?", "what is my skill guess good for?"))
+            elif self.last_practice == round(average, 4):      # no longer improving (the first guess may still swap between equals)
+                self._find_rule(average)
+            self.last_practice = round(average, 4)
+            return True
+        play = PLAY.match(sentence)
+        if play:
+            low, high = (int(play.group(1)), int(play.group(2))) if play.group(1) else (G.LOW, G.HIGH)
+            if low >= high or (not self._has_rule() and (low, high) != (G.LOW, G.HIGH)):
+                self.say("System", f"I only know {G.LOW} to {G.HIGH} so far.")
+                return True
+            self.say("System", f"Think of a number from {low} to {high}. After each guess say higher, lower or yes.")
+            self._guess(low, high, 1)
+            return True
+        return False
+
+    def _has_rule(self) -> bool:
+        return self.skills.line("guess", 0) is not None
+
+    def _by_rule(self, low: int, high: int) -> int | None:
+        """The guess the saved skill gives, run by the skill machine like any other skill."""
+        report = S.step_on(self.skills, S.start("guess", [str(low), str(high)]))
+        got = report.get("value") if report["state"] == "done" else None
+        return int(got) if got and got.isdigit() and low <= int(got) <= high else None
+
+    def _find_rule(self, as_good_as: float) -> None:
+        self.say("System", "My practice has stopped changing. Looking for a rule that does as well, using what I can already do.")
+        self.sums, started = {}, time.time()
+        found = R.search(as_good_as, G.LOW, G.HIGH, learned=self.guesser.place, calc=self._calc)      # every sum is done by its own skills
+        if found is None:
+            self.say("System", "I found no short rule yet.")
+            return
+        formula, average = found
+        self.say("System", f"I tried the formulas with my own add, subtract and divide: {len(self.sums)} different sums, {time.time() - started:.0f} s.")
+        skill = R.as_skill(formula)
+        if not (self.skills.learn(skill["skill"], assemble({"slots": skill["slots"], "lines": skill["lines"]}))
+                and all(self.skills.learn_shape(row) for row in assemble_shapes(skill, skill["skill"]))):
+            self.say("System", "I found a rule but could not save it: " + "; ".join(self.skills.refused[-2:]))
+            return
+        self.skills.save(self.state / "skills.npz")
+        self.say("System", f"I found one: guess {R.words(formula)}, {average:.2f} tries on average. I saved it as my own skill \"guess\".")
+        self._show_rule()
+        self._ask_about("guess", ("what is the name of my skill guess?", "what is my skill guess good for?"))
+
+    def _calc(self, op: str, a: int, b: int) -> int | None:
+        """One sum done by the system's own skill, run by the skill machine; the same sum is not worked twice within a search."""
+        if (op, a, b) not in self.sums:
+            report = S.step_on(self.skills, S.start(op, [str(a), str(b)]))
+            first = str(report.get("value") or "").split(" ")[0] if report["state"] == "done" else ""
+            self.sums[op, a, b] = int(first) if first.isdigit() else None
+        return self.sums[op, a, b]
+
+    def _hinted(self, skill: str, big_lowers_top: bool, target: int, power: int) -> tuple[list[str], str | None]:
+        """One way of hunting the number: ``skill`` picks each try from the two ends. The only thing heard back is "too big" or "too small"."""
+        low, high, tries = 0, target, []
+        under = over = None      # the largest try heard as too small, the smallest heard as too big
+        while len(tries) < ROOT_TRIES:
+            x = self._calc(skill, low, high)
+            if x is None or not low <= x <= high:
+                return tries, f"it gave no number between {low} and {high}"
+            if x ** power == target:      # the world answering, not the system
+                return tries + [f"{x}  (it can be {low} to {high})  -> right"], None
+            heard = "too big" if x ** power > target else "too small"
+            if heard == "too big":
+                over = x if over is None else min(over, x)
+            else:
+                under = x if under is None else max(under, x)
+            tries.append(f"{x}  (it can be {low} to {high})  -> {heard}")
+            if (heard == "too big") == big_lowers_top:
+                high = x - 1
+            else:
+                low = x + 1
+            if low > high:
+                between = f"; it lies between {under} and {over}" if under is not None and over == under + 1 else ""
+                return tries, f"no number was left to try{between}"
+        return tries, f"still not there after {ROOT_TRIES} tries"
+
+    def _solve(self, target: int, power: int = 2) -> None:
+        self.sums = {}
+        known = self.skills.fact(FOR_HINTS)
+        two = []      # every skill it holds whose sentence takes two things
+        for name, cells in self.skills.shapes():
+            if sum(c >= 128 for c in cells) == 2 and name not in two:
+                two.append(name)
+        if known:
+            self.say("System", f"Last time \"{known}\" worked for this kind of problem, so I start with it.")
+            two = [known]
+        else:
+            self.say("System", f"I have no skill for this. I will try each skill of mine that takes two things as the way to pick my next try: {', '.join(two)}.")
+        best, way_of, closest = None, {}, None
+        for skill in two:
+            results = [(self._hinted(skill, way, target, power), way) for way in (True, False)]      # which end "too big" moves is not told
+            solved = [(len(t), way, t) for (t, why), way in results if why is None]
+            if not solved:
+                (tries, why), _ = max(results, key=lambda r: len(r[0][0]))
+                if "it lies between" in (why or ""):
+                    closest = why.split("; ")[1]
+                    self.say("System", f"  {skill}: got as close as it can.")
+                else:
+                    self.say("System", f"  {skill}: no good ({why}).")
+                continue
+            n, way, tries = min(solved)
+            way_of[skill] = way
+            self.say("System", f"  {skill}: found it in {n} tries, taking \"too big\" to mean it is {'lower' if way else 'higher'}.")
+            if best is None or n < best[0]:
+                best = (n, skill, tries)
+        if best is None:
+            if closest:
+                self.say("System", f"There is no whole number for it: {closest}.")
+            else:
+                self.say("System", f"None of my skills found a whole number for {target}.")
+            return
+        n, skill, tries = best
+        for i, line in enumerate(tries, 1):
+            self.say("System", f"  Try {i}: {line}")
+        self.say("System says", tries[-1].split()[0])
+        if not known and self.skills.teach(FOR_HINTS, skill):
+            self.skills.save(self.state / "skills.npz")
+            self.say("System", f"I will remember that \"{skill}\" is what to use when I am only told too big or too small.")
+        if power == 2:
+            self._make_root(target, int(tries[-1].split()[0]), skill, way_of[skill])
+
+    def _make_root(self, target: int, answer: int, picker: str, big_lowers_top: bool) -> None:
+        """What did the answer have to do with the number asked? Try each two-thing skill on the answer with itself; one that gives the number back
+        can stand in for whoever was saying too big or too small."""
+        if self.skills.line("root", 0) is not None:
+            return
+        checks = []
+        for name, cells in self.skills.shapes():
+            if sum(c >= 128 for c in cells) == 2 and name != picker and name not in checks and self._calc(name, answer, answer) == target:
+                checks.append(name)
+        others = ((3, 5), (12, 7), (20, 4))      # picked: pairs to tell apart skills that agree on this one
+        if checks and all(self._calc(c, a, b) == self._calc(checks[0], a, b) for c in checks for a, b in others):
+            checks = checks[:1]      # the same operation under several names
+        if len(checks) != 1:
+            why = f"several fit: {', '.join(checks)}" if checks else "none fits"
+            self.say("System", f"Which of my skills turns {answer} into {target}? {why.capitalize()}, so I make no skill yet.")
+            return
+        self.say("System", f"I looked for how {answer} gives {target}: \"{checks[0]}\" of {answer} and {answer}. So I can check my own tries.")
+        skill = R.check_skill(picker, checks[0], big_lowers_top)
+        if not (self.skills.learn("root", assemble({"slots": skill["slots"], "lines": skill["lines"]}))
+                and all(self.skills.learn_shape(row) for row in assemble_shapes(skill, "root"))):
+            self.say("System", "I could not save it: " + "; ".join(self.skills.refused[-2:]))
+            return
+        self.skills.save(self.state / "skills.npz")
+        self.say("System", f"I saved a new skill \"root\", made of \"{picker}\", \"{checks[0]}\", subtract and add.")
+        self._ask_about("root", ("what is the name of my skill root?", "what kind of thing is my skill root?"))
+
+    def _by_root(self, target: int) -> None:
+        report = S.step_on(self.skills, S.start("root", [str(target)]))
+        got = str(report.get("value") or "") if report["state"] == "done" else ""
+        if got.startswith("between "):
+            self.say("System", "I have a skill for this: \"root\".")
+            self.say("System says", f"no whole number; {got}")
+        elif got.isdigit() and int(got) ** 2 == target:
+            self.say("System", "I have a skill for this: \"root\". I work it out myself, nobody has to tell me too big or too small.")
+            self.say("System says", got)
+        else:
+            self.say("System", f"My skill \"root\" found no whole number that times itself is {target}.")
+        self._ask_about("root", ("what is the name of my skill root?", "what kind of thing is my skill root?"))
+
+    def _ask_about(self, skill: str, questions: tuple) -> None:
+        """A rule it found has no name yet: ask what it is called and what it is for, ahead of the other questions."""
+        new = [q for q in questions if self._lookup(q) is None and q not in self.unknown]
+        self.unknown[:0] = new
+
+    def _show_rule(self) -> None:
+        """A game on a range it never practised, every guess from the saved skill."""
+        low, high = 0, 1000
+        secret = int(np.random.default_rng(self.guesser.games).integers(low, high + 1))
+        self.say("System", f"Trying my skill on {low} to {high}, which I never practised. The number is {secret} (it is not told):")
+        for n in range(1, 30):
+            guess = self._by_rule(low, high)
+            if guess is None:
+                self.say("System", f"  My skill did not give a guess for {low} to {high}.")
+                return
+            answer = "yes" if guess == secret else "higher" if secret > guess else "lower"
+            self.say("System", f"  Guess {n}: {guess}  (it can be {low} to {high})  -> {answer}")
+            if guess == secret:
+                return
+            low, high = G.Guesser.narrowed(low, high, guess, answer)
+
+    def _guess(self, low: int, high: int, made: int) -> None:
+        if self._has_rule():
+            guess = self._by_rule(low, high)
+            if guess is None:
+                self._end_game(f"My skill did not give a guess for {low} to {high}.")
+                return
+            place = guess - low
+            self.say("System", f"  It can be {low} to {high}; my skill \"guess\" gives {guess}.")
+        else:
+            place = self.guesser.place(high - low + 1)
+            self.say("System", f"  It can be {low} to {high}; {self.guesser.why(low, high, place)}.")
+        self.game = (low, high, place, made)
+        self.game_on.touch()
+        self.say("System says", f"Guess {made}: {low + place}?")
+
+    def _end_game(self, words: str) -> None:
+        self.game = None
+        self.game_on.unlink(missing_ok=True)
+        self.say("System", words)
+
+    def _draw(self, word: str, *, again: bool = False) -> None:
         self.kind, self.word, self.ask_name = "draw", word, word
         self.teacher, self.canvas = None, None
         self.say("System", f"Looking up \"{word}\".")
         label = self.system.labels.label(word)
         kept = self.system.names.read(label)
-        if kept is None:
+        if kept is None or again:      # again: forget nothing first, the new drawing replaces the old one when it is learned
+            sketch = K.find(self.sketches, word)
+            if sketch is not None:
+                self.say("System", "I have a person's sketch of it. Learning to draw that, from a blank start.")
+                self._begin(label, sketch, None, taught=True)
+                return
             self._ask(f"what is {word}?", f"Answer by the rules in FORMAT.md, as {word}.json in this folder.")
         else:
             self.say("System", "I know it. Drawing it from memory; the first picture is what memory gives before any practice.")
@@ -375,21 +764,52 @@ class Talk:
         self.kind, self.word = "say", sentence
         self.teacher, self.canvas = None, None
         self.saying = self.taught_words = ""
+        self.path, self.nudges = [], 0
         label = self.system.labels.label("say:" + sentence)
         self.ask_name = f"say-{label}"
         kept = self.speech.names.read(label)
         self.tried = None
+        fact = self.skills.fact(sentence) if kept is None else None
+        if fact is not None:      # told while working something else out: it is not asked twice
+            self.saying = fact
+            self.say("System", f"  I remember: {sentence} -> {fact}")
+            self.say("System says", fact)
+            return
         if kept is None:
-            guess = self.speech.guess(sentence)      # its own try comes first, then the teacher
+            for q, path in N.held(self.paths, self._lookup):      # asked before and worked out then: the same steps again, no teacher
+                if S.words(q) == S.words(sentence):
+                    for small, reply in path:
+                        self.say("System", f"  I remember: {small} -> {reply}")
+                    self.saying = path[-1][1]
+                    self.say("System says", self.saying)
+                    return
             how = f"Answer by the rules in SAY.md, as {self.ask_name}.json in this folder."
-            if guess is not None:
-                self.tried = self.saying = decode(guess)
-                self.say("System tries", self.tried or "(nothing)")
-                how = f"It tries: {self.tried or '(nothing)'}\n" + how
+            tried = self._try(sentence)      # its own try comes first, then the teacher
+            if tried:
+                self.tried = self.saying = tried
+                self.say("System tries", tried)
+                how = f"It tries: {tried}\n" + how
+            else:
+                self.say("System", "I have no idea yet.")
+                how = "It has no idea yet.\n" + how
             self._ask(f"what do you say when you hear: {sentence}", how)
         else:
             self.say("System", "I have heard this. Practising what I say from memory.")
             self._begin(label, kept[0], kept[1], taught=False)
+
+    def _try(self, sentence: str) -> str | None:
+        """A guess built from what it holds, or none. For a word it does not know: the word it has heard answered most alike. For anything else its
+        network's letters are used only when they spell words it has met."""
+        same = SAME.match(sentence)
+        if same:
+            word = same.group(1) or same.group(2)
+            known = {w for q, _ in self.held() for m in [SUBJECT.match(q)] if m for w in m.groups() if w}
+            near = self.company.nearest(word, "reply", 1, among=known)
+            return near[0][0] if near else None
+        guess = self.speech.guess(sentence)
+        said = decode(guess) if guess is not None else ""
+        pieces = [w for w in S.words(said) if any(c.isalpha() for c in w)]
+        return said if pieces and all(w in self.company.sums for w in pieces) else None
 
     def _ask(self, question: str, how: str) -> None:
         (self.drop / f"{self.ask_name}.question.txt").write_text(f"{question}\n{how}\n")
@@ -437,31 +857,33 @@ class Talk:
         self.started = False      # no curve of this round yet
 
     def _render(self, tokens) -> np.ndarray:
-        """The teacher's numbers drawn for the person watching only; the network never sees it."""
-        s = self.system.session()
-        env = s.app.env
-        env.reset(1)
+        """Stroke numbers drawn large for the person watching only; the network never sees this picture."""
+        if not hasattr(self, "_shown"):
+            s = self.system.session()
+            e = s.app.env
+            self._shown = SoftCanvasEnv(height=SHOWN, width=SHOWN, sigma=SHOWN_SIGMA, action_scale=e.action_scale, stroke_ink=e.stroke_ink)
+            s.close()
+        self._shown.reset(1)
         for row in np.asarray(tokens, np.float32).reshape(14, 5):
-            obs = env.step(row[None, :])
-        s.close()
+            obs = self._shown.step(row[None, :])
         return np.array(obs[0, 0])
 
     def tick(self) -> bool:
         """One piece of work. True when the screen should be redrawn."""
-        if not self.busy and self.unknown:      # the sentence is dealt with: now the words in it
-            w = self.unknown.pop(0)
-            question = f"what does {w} mean?"
-            if self._known(question):
+        if not self.busy and self.unknown and not self.game:      # the sentence is dealt with: now the words in it (they wait while a game is on)
+            question = self.unknown.pop(0)
+            if self._lookup(question) is not None:
                 return False
-            self.say("System", f"I have not asked what \"{w}\" means.")
-            self._answer(question)
+            self.say("System", f"I have not asked: {question}")
+            if not self._route(question):      # her skills first, as for a typed sentence
+                self._answer(question)
             return True
         if self.waiting:
             answer = self.drop / f"{self.ask_name}.json"
             if not answer.exists():
                 return False
             time.sleep(0.5)      # let the writer finish
-            if self._skill_answer():
+            if self._nudged() or self._skill_answer():
                 return True
             right, kind_words = self.say_source.verdict(self.ask_name) if self.kind == "say" else (False, "")
             if right and self.tried:
@@ -494,7 +916,7 @@ class Talk:
             curve, seen = next(self.steps)
             self.curve, self.started = curve, True
             if self.kind == "draw":
-                self.canvas = seen
+                self.canvas = self._render(self.system.strokes)
             else:
                 self.saying = decode(seen)
             k = len(curve) - 1
@@ -518,6 +940,7 @@ class Talk:
                 self._save(self.speech, "words")
                 if self.teaching:
                     self._company_add(self.word, decode(out))
+                    self._learn_to_say(self.word, decode(out))
             self.say("System", f"{'Learned' if self.teaching else 'Done with'} \"{self.word}\": {curve[0]:.3f} -> {curve[-1]:.4f} away, {len(curve) - 1} boundaries, {time.time() - self.t0:.0f} s. Saved.")
             if self.kind == "say":
                 words = self.saying = decode(out)      # the system's own output, never the teacher's
@@ -562,12 +985,12 @@ def window(talk: Talk, lines: list, log) -> None:
     tk.Label(right, textvariable=names, wraplength=520, justify="left", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
     words = tk.Label(right, wraplength=540, justify="left", anchor="w", font=("TkDefaultFont", 14))
     words.pack(anchor="w", fill="x", pady=(6, 0))
-    fig = Figure(figsize=(5.6, 3.2), dpi=100)
+    fig = Figure(figsize=(5.8, 3.4), dpi=100)
     ims = []
-    for i, title in enumerate(("What the network draws now", "The teacher's (only for you)")):
+    for i, title in enumerate(("What the network draws now", "What it is learning (only for you)")):
         ax = fig.add_subplot(1, 2, i + 1)
         ax.set_title(title, fontsize=10); ax.set_xticks([]); ax.set_yticks([])
-        ims.append(ax.imshow(np.zeros((28, 28)), cmap="gray", vmin=0, vmax=1, interpolation="nearest"))
+        ims.append(ax.imshow(np.zeros((SHOWN, SHOWN)), cmap="gray", vmin=0, vmax=1, interpolation="antialiased"))
     fig.tight_layout()
     view = FigureCanvasTkAgg(fig, master=right)
     view.get_tk_widget().pack(fill="both", expand=True)
@@ -584,7 +1007,7 @@ def window(talk: Talk, lines: list, log) -> None:
         chat.configure(state="disabled"); chat.see("end")
         names.set("Names taught: " + (", ".join(talk.taught()) or "none yet"))
         words.configure(text=f"It would say now:  {talk.saying}\nTeacher (only for you):  {talk.taught_words}" if talk.taught_words else "")
-        blank = np.zeros((28, 28))
+        blank = np.zeros((SHOWN, SHOWN))
         ims[0].set_data(np.clip(talk.canvas, 0, 1) if talk.canvas is not None else blank)
         ims[1].set_data(np.clip(talk.teacher, 0, 1) if talk.teacher is not None else blank)
         view.draw()
@@ -646,6 +1069,7 @@ def main() -> int:
     ap.add_argument("--session", required=True)
     ap.add_argument("--windows", nargs="+", required=True, help="window trace.jsonl files the end-of-round rule is measured from")
     ap.add_argument("--state", required=True)
+    ap.add_argument("--sketches", help="folder of <name>.ndjson sketches to learn drawings from")
     ap.add_argument("--say", action="append", help="no screen: type this, run until done or waiting, exit (repeatable)")
     a = ap.parse_args()
     F.bootstrap_im2col_gemm_runtime()
@@ -664,6 +1088,7 @@ def main() -> int:
     if not gap_file.exists():
         gap_file.write_text(json.dumps(stall_gap(a.windows)))
     talk = Talk(json.loads(Path(a.session).read_text()), state, json.loads(gap_file.read_text()), say)
+    talk.sketches = Path(a.sketches) if a.sketches else None
     if not lines:
         say("System", "Type a request like \"draw a circle\".")
     if a.say is None:

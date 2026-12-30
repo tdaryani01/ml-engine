@@ -3,7 +3,8 @@
 A skill file is {"slots": [names], "lines": [[move, ...], ...]}; its inputs fill the first slots; line numbers start at 0. Moves:
   ["set", slot, text]                      ["take", from, to, "char"|"word", "front"|"back"]      ["put", from, onto, "front"|"back"]
   ["recall", "words [slot] words", "reply shape [slot]"]                                           ["if_empty", slot, line]
-  ["if_equal", slot, "[other]" or text, line]      ["do", skill, [[my slot, its input number]], my slot for what it says]      ["stop", slot]"""
+  ["if_equal", slot, "[other]" or text, line]      ["do", skill, [[my slot, its input number]], my slot for what it says]      ["stop", slot]
+  ["quiet", "words [slot] words", "reply shape [slot]"]      ["keep", "words [slot] words", slot]      ["pick", from, to, "word"|"number"]"""
 from __future__ import annotations
 
 import json
@@ -44,6 +45,12 @@ def assemble(skill: dict) -> list[list[int]]:
             row = S.pack([S.PUT, n(v[0]), n(v[1]), 0, end[v[2]]])
         elif move == "recall":
             row = S.pack([S.RECALL], _text(v[0], names), _text(v[1], names))
+        elif move == "quiet":
+            row = S.pack([S.QUIET], _text(v[0], names), _text(v[1], names))
+        elif move == "keep":
+            row = S.pack([S.KEEP, n(v[1])], _text(v[0], names))
+        elif move == "pick":
+            row = S.pack([S.PICK, n(v[0]), n(v[1]), {"word": S.WORD, "number": S.CHAR}[v[2]]])
         elif move == "if_empty":
             row = S.pack([S.IF_EMPTY, n(v[0]), 0, 0, 0, v[1]])
         elif move == "if_equal":

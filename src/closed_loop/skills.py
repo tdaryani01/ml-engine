@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import re
 from typing import Any
 
@@ -20,8 +21,8 @@ HOLE = 128      # a text value of HOLE + k stands for slot k
 NO_SLOT = 255
 SLOTS = 16
 D_KEY, WIDTH, SCALE = 64, 1024, 2.0      # as the sentence memory
-MAX_STEPS, MAX_SLOT, MAX_DEPTH = 10_000, 256, 32      # safety limits of one run: moves (called skills included), characters in a slot, skills inside skills
-SET, TAKE, PUT, RECALL, IF_EMPTY, IF_EQUAL, DO, STOP = range(1, 9)
+MAX_STEPS, MAX_SLOT, MAX_DEPTH = 500_000, 256, 32      # safety limits of one run: moves (called skills included), characters in a slot, skills inside skills
+SET, TAKE, PUT, RECALL, IF_EMPTY, IF_EQUAL, DO, STOP, QUIET, KEEP, PICK = range(1, 12)
 CHAR, WORD = 0, 1
 FRONT, BACK = 0, 1
 
@@ -55,7 +56,9 @@ class SkillMemory:
 
     def __init__(self, *, width: int = WIDTH) -> None:
         self.model = MemoryModel(D_KEY, ROW, width=width, scale=SCALE, seed=7, exact=True)
+        self.more: MemoryModel | None = None      # the second block, added when more room is wanted
         self.refused: list[str] = []      # every write that did not happen, and why
+        self._seen: dict[str, list[int] | None] = {}      # reads since the last write: the memory answers the same until then
         self.found = None      # what was worked out from these items (src/closed_loop/found.py): told when one is taught, and what a run used
 
     @staticmethod
@@ -64,21 +67,44 @@ class SkillMemory:
         v = np.random.default_rng(seed).standard_normal(D_KEY)
         return v / np.linalg.norm(v)
 
+    # A full memory is not rebuilt: a second block is added beside it. What is held stays where it is; only new items go to the new block.
+    def grow(self, width: int) -> None:
+        if self.more is None:
+            self.more = MemoryModel(D_KEY, ROW, width=width, scale=SCALE, seed=8, exact=True)
+
+    def _blocks(self) -> list[MemoryModel]:
+        return [self.model] if self.more is None else [self.model, self.more]
+
+    def _home(self, v: np.ndarray) -> MemoryModel | None:
+        return next((m for m in self._blocks() if m.writes and m.covers(v)), None)
+
+    def used(self) -> int:
+        return sum(m.covered for m in self._blocks())
+
+    def size(self) -> int:
+        return sum(m.width for m in self._blocks())
+
     def room(self) -> int:
-        """New items that still fit. The last direction is never used: once all are covered, memory.covers() says yes to every key."""
-        return self.model.width - 1 - self.model.covered
+        """New items that still fit. A block's last direction is never used: once all are covered, covers() says yes to every key."""
+        m = self._blocks()[-1]      # once a second block is there, the first takes no new items: it is nearly full and stays as it is
+        return max(m.width - 1 - m.covered, 0)
 
     def _read(self, name: str) -> list[int] | None:
-        v = self._key(name)
-        return [int(round(float(x))) for x in self.model.read(v)] if self.model.writes and self.model.covers(v) else None
+        if name not in self._seen:
+            v = self._key(name)
+            m = self._home(v)
+            self._seen[name] = None if m is None else [int(round(float(x))) for x in m.read(v)]
+        row = self._seen[name]
+        return None if row is None else list(row)
 
     def _write(self, name: str, row: list[int]) -> bool:
         v = self._key(name)
-        new = not (self.model.writes and self.model.covers(v))
-        if new and self.room() < 1:
-            self.refused.append(f"memory is full ({self.model.covered} of {self.model.width}): {name!r} not written")
+        m = self._home(v) or (self._blocks()[-1] if self.room() >= 1 else None)
+        if m is None:
+            self.refused.append(f"memory is full ({self.used()} of {self.size()}): {name!r} not written")
             return False
-        if not self.model.write(v, np.asarray(row, dtype=np.float64)):
+        self._seen.clear()
+        if not m.write(v, np.asarray(row, dtype=np.float64)):
             self.refused.append(f"the memory refused {name!r}")
             return False
         if self._read(name) != list(row):
@@ -113,16 +139,30 @@ class SkillMemory:
         return ok
 
     # -- on disk: the matrices only, like the other memories
+    def arrays(self, stem: str = "") -> dict:
+        out = {}
+        for tag, m in zip(("", "more_"), self._blocks()):
+            out.update({f"{stem}{tag}{k}": getattr(m, k) for k in ("W", "P", "S", "writes", "covered")})
+        return out
+
+    def restore(self, z, stem: str = "") -> None:
+        if z[f"{stem}P"].shape[0] != self.model.width:      # the file says how wide it was made
+            self.model = MemoryModel(D_KEY, ROW, width=z[f"{stem}P"].shape[0], scale=SCALE, seed=7, exact=True)
+        if f"{stem}more_P" in z:
+            self.grow(z[f"{stem}more_P"].shape[0])
+        for tag, m in zip(("", "more_"), self._blocks()):
+            m.W[...], m.P[...], m.S[...] = (z[f"{stem}{tag}{k}"] for k in ("W", "P", "S"))
+            m.writes, m.covered = int(z[f"{stem}{tag}writes"]), int(z[f"{stem}{tag}covered"])
+        self._seen.clear()
+
     def save(self, path) -> None:
-        m, tmp = self.model, f"{path}.tmp.npz"
-        np.savez(tmp, W=m.W, P=m.P, S=m.S, writes=m.writes, covered=m.covered)
+        tmp = f"{path}.tmp.npz"
+        np.savez(tmp, **self.arrays())
         os.replace(tmp, path)
 
     def load(self, path) -> None:
         if os.path.exists(path):
-            z, m = np.load(path), self.model
-            m.W[...], m.P[...], m.S[...] = z["W"], z["P"], z["S"]
-            m.writes, m.covered = int(z["writes"]), int(z["covered"])
+            self.restore(np.load(path))
 
     def line(self, skill: str, n: int) -> list[int] | None:
         return self._read(f"line\0{skill}\0{n}")
@@ -145,7 +185,7 @@ class SkillMemory:
             self.refused.append(f"skill {skill!r}: a line is not {ROW} numbers from 0 to 255")
             return False
         keys = [self._key(f"line\0{skill}\0{n}") for n in range(len(rows))]
-        new = sum(not (self.model.writes and self.model.covers(k)) for k in keys)
+        new = sum(self._home(k) is None for k in keys)
         if new > self.room():
             self.refused.append(f"memory has room for {self.room()} more items, skill {skill!r} needs {new}: not written")
             return False
@@ -195,6 +235,11 @@ def start(skill: str, inputs: list[str] | dict[int, str]) -> dict:
     """A new run. ``inputs``: what goes in which slot (a list fills slots 0, 1, ...)."""
     given = inputs if isinstance(inputs, dict) else dict(enumerate(inputs))
     return {"stack": [_frame(skill, given)], "steps": 0, "heard": {}, "recalls": []}
+
+
+def pick(seed, n: int, size: int) -> int:
+    """The ``n``th pick of a run: a whole number below ``size``. The same run picks the same again after a pause."""
+    return random.Random(f"{seed}:{n}").randrange(size)
 
 
 class _Stop(Exception):
@@ -270,6 +315,28 @@ def _move(memory: SkillMemory, run: dict) -> dict | None:
             memory.found.use(run, "fact", sentence)
             if sentence in run.get("found", ()):
                 memory.found.use(run, "found", sentence)
+    elif op == QUIET:      # recall without asking: nothing held empties the slots
+        sentence = _fill(text1, slots)
+        reply = memory.fact(sentence)
+        if reply is None:
+            reply = run["heard"].get(sentence)
+        fitted = {c - HOLE: None for c in text2 if c >= HOLE} if reply is None else _fit(text2, reply)
+        for k, v in fitted.items():
+            slots[k] = v
+        if reply is not None and memory.found is not None:
+            memory.found.use(run, "fact", sentence)
+    elif op == KEEP:      # written with the heard facts, only if the run finishes
+        if slots[a] is not None:
+            run["heard"][_fill(text1, slots)] = slots[a]
+    elif op == PICK:      # one word of a slot, or one whole number below the number in it
+        held = (slots[a] or "").split()
+        size = len(held) if unit == WORD else int(held[0]) if len(held) == 1 and held[0].isdigit() else 0
+        if not size:
+            slots[b] = None
+        else:
+            n = run["picks"] = run.get("picks", 0) + 1
+            chosen = pick(run.get("seed", 0), n, size)
+            slots[b] = held[chosen] if unit == WORD else str(chosen)
     elif op == IF_EMPTY:
         goto = target if slots[a] is None else goto
     elif op == IF_EQUAL:
