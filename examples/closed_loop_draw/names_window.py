@@ -854,7 +854,8 @@ class Talk:
             if self._lookup(question) is not None:
                 return False
             self.say("System", f"I have not asked: {question}")
-            self._answer(question)
+            if not self._route(question):      # her skills first, as for a typed sentence
+                self._answer(question)
             return True
         if self.waiting:
             answer = self.drop / f"{self.ask_name}.json"
