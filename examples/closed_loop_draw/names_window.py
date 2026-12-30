@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 
-from examples.closed_loop_draw import alike as A
 from examples.closed_loop_draw import fresh_window as F
 from examples.closed_loop_draw import memory_run as M
 from examples.closed_loop_draw import number_game as G
@@ -66,7 +65,6 @@ def read_name(sentence: str) -> str | None:
 
 LIKE_QUESTIONS = (("goes", re.compile(r"what goes with (\w+)\??")), ("used", re.compile(r"what is (\w+) like\??")))      # picked: the two forms it answers itself
 LIKE_NAMED = 3      # picked: how many nearest words it names
-ALIKE = re.compile(r"what is (?:like (?:a |an )?(\w+)|(?:a |an )?(\w+) like)\??")
 GUESS_GAPS = False      # a try from the nearest word for a missing fact: measured no better than a random word, so it asks instead
 
 
@@ -187,17 +185,6 @@ class Talk:
         """A question about a word's company that is not held whole and that it can answer by itself. No teacher, nothing stored."""
         if self._known(sentence):
             return False
-        asked = ALIKE.fullmatch(sentence)
-        word = asked and (asked[1] or asked[2])
-        found = A.alike(word, A.properties(self.held())) if asked else []
-        if found:
-            self.kind, self.word = "say", sentence
-            self.teacher, self.canvas, self.taught_words = None, None, ""
-            for other, shared in found:
-                self.say("System", f"  {word} and {other} are both: {', '.join(shared)}")
-            self.saying = ", ".join(other for other, _ in found)
-            self.say("System says", self.saying)
-            return True
         for kind, form in LIKE_QUESTIONS:
             m = form.fullmatch(sentence)
             near = self.company.nearest(m[1], kind, LIKE_NAMED) if m else []
