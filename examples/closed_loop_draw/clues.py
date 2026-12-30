@@ -108,8 +108,32 @@ def said(route) -> str:
     return ", ".join(f"check {NAMES[f]} clue {j + 1}" if way == "c" else f"{'forward' if way == 'f' else 'back'} {NAMES[f]}" for way, f, j in route)
 
 
+def in_turn(forms: list[str], route, name: str = "name-it") -> dict:
+    """A route of one step back and then checks: the things that have clue 1 are tried once each, in the order learned, counted with her own
+    "add" skill; "nothing" when none is left. So she stops by herself, with no picked number of tries."""
+    form = route[0][1]
+    lines: list[list] = [["set", "k", "0"], ["set", "step", "1"], ["quiet", f"count {form} [a]", "[n]"], ["if_empty", "n", 0]]
+    none = [3]      # lines that jump to "nothing"
+    again = len(lines)
+    none.append(len(lines))
+    lines += [["if_equal", "k", "[n]", 0], ["quiet", f"link {form} [a] [k]", "[cur]"], ["do", "add", [["k", 0], ["step", 1]], "k"]]
+    for _, f, j in route[1:]:
+        lines.append(["quiet", forms[f].format("[cur]"), "[rest]"])
+        top = len(lines)
+        lines += [["if_empty", "rest", again], ["take", "rest", "one", "word", "front"],
+                  ["if_equal", "one", f"[{'abc'[j]}]", top + 4], ["if_equal", "one", "[one]", top]]
+    lines.append(["stop", "cur"])
+    for i in none:
+        lines[i][-1] = len(lines)
+    lines += [["set", "cur", "nothing"], ["stop", "cur"]]
+    return {"skill": name, "slots": ["a", "b", "c", "cur", "step", "n", "k", "rest", "one"],
+            "shapes": [ASKED.format("[a]", "[b]", "[c]")], "lines": lines}
+
+
 def as_skill(forms: list[str], route, name: str = "name-it") -> dict:
     """The route as ordinary skill lines. Slots a, b, c are the clues. A failed step goes back to the start and picks again."""
+    if route[0][0] == "b" and all(way == "c" for way, _, _ in route[1:]):
+        return in_turn(forms, route, name)
     lines: list[list] = [["set", "cur", ""], ["put", "a", "cur", "back"]]
     for i, (way, form, j) in enumerate(route):
         if way == "c":      # is clue j one of the words said about cur?
