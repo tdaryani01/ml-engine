@@ -199,7 +199,18 @@ class Talk:
 
     # -- nudges: the teacher asks something smaller instead of answering ----------------------------------------------------------------------
     def _lookup(self, sentence: str) -> str | None:
-        return self._reply(sentence) if self._known(sentence) else self.skills.fact(sentence)
+        """What she already has for a sentence: taught, told while working, worked out by a skill, or worked out by nudges."""
+        def plain(q):
+            if self._known(q):
+                return self._reply(q)
+            told = self.skills.fact(q)
+            return told if told is not None else self.found.get(q)
+        reply = plain(sentence)
+        if reply is None:
+            for q, path in N.held(self.paths, plain):
+                if S.words(q) == S.words(sentence):
+                    return path[-1][1]
+        return reply
 
     def _nudged(self) -> bool:
         """A nudge, or yes to what the nudges reached. False: any other answer."""
