@@ -38,3 +38,31 @@ def as_skill(forms: list[str], route: list[tuple[int, str]], asked: str, name: s
         lines[i][-1] = len(lines)
     lines += [["set", "cur", "nothing"], ["stop", "cur"]]
     return {"skill": name, "slots": ["x", "cur", "nxt", "n", "k"], "shapes": [asked.format("[x]")], "lines": lines}
+
+
+def hear_words(memory, forms: list[str], form: int, subject: str, reply: list[str]) -> bool:
+    """A reply of several words: the sentence once, and a way back from each word."""
+    if not memory.teach(forms[form].format(subject), " ".join(reply)):
+        return False
+    for word in reply:
+        held = memory.fact(f"count {form} {word}")
+        k = 0 if held is None else int(held)
+        if not (memory.teach(f"link {form} {word} {k}", subject) and memory.teach(f"count {form} {word}", str(k + 1))):
+            return False
+    return True
+
+
+def as_word_skill(forms: list[str], route: list[tuple[int, str]], asked: str, name: str) -> dict:
+    """As ``as_skill``, for replies of several words: a forward step takes one of them."""
+    skill = as_skill(forms, route, asked, name)
+    lines, out, moved = skill["lines"], [], {}
+    for i, line in enumerate(lines):
+        moved[i] = len(out)
+        out.append(list(line))
+        if line[0] == "quiet" and line[2] == "[nxt]" and not line[1].startswith("link "):      # several words came back: one of them
+            out[-1][2] = "[n]"
+            out.append(["pick", "n", "nxt", "word"])
+    for line in out:
+        if line[0] == "if_empty":
+            line[-1] = moved[line[-1]]
+    return {**skill, "lines": out}
