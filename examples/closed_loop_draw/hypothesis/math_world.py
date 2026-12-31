@@ -30,11 +30,38 @@ def held_skills(path):
     return memory, dict(sorted(pool.items()))
 
 
+CHECKED = {"add calls": 0, "subtract calls": 0, "refused": 0}
+
+
+def _kept(skill, x, y):
+    """Would this call work out one of the five kept-back pairs, as a sum or as its take-away, in either order?"""
+    return ({x, y} if skill == "add" else {min(x, y), abs(x - y)}) in KEPT
+
+
+_frame = S._frame
+
+
+def _guarded_frame(skill, inputs, out=S.NO_SLOT):
+    """Every add and subtract a run starts, at any depth (multiply adds, divide subtracts), is checked first."""
+    if skill in ("add", "subtract"):
+        texts = [inputs.get(0), inputs.get(1)]
+        CHECKED[f"{skill} calls"] += 1
+        if all(t is not None and str(t).isdigit() for t in texts) and _kept(skill, int(texts[0]), int(texts[1])):
+            CHECKED["refused"] += 1
+            raise S._Stop("a kept-back pair")
+    return _frame(skill, inputs, out)
+
+
+S._frame = _guarded_frame
+
+
 def skill_runner(memory):
     def run(skill, texts):
-        if skill == "add" and all(t.isdigit() for t in texts) and {int(t) for t in texts} in KEPT:
+        try:
+            state = S.start(skill, list(texts))
+        except S._Stop:
             return None
-        rep = S.step_on(memory, S.start(skill, list(texts)))
+        rep = S.step_on(memory, state)
         return rep.get("value") if rep["state"] == "done" else None
     return run
 

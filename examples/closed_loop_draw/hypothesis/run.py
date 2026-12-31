@@ -33,35 +33,73 @@ if switch == "on":
 
 
 def compile_skill(tag, hyp):
-    """The hypothesis as her own skill lines. Slots: what she can notice."""
-    slots = ["tag", "w1", "w2", "shown0", "shown1", "last", "out"]
-    lines = []
+    """The hypothesis as her own skill lines. It is handed her record of this game as one text ("said answer said answer ...") and takes pieces from it."""
+    slots = ["tag", "rec", "shown0", "shown1", "out", "tmp", "x", "p", "q", "u", "v", "w"]
+    lines, labels = [], {}
+
     def jump(to):
-        return ["if_equal", "out", "[out]", to]
-    for (depth, key), f in sorted(hyp.items(), key=lambda kv: -kv[0][0]):
-        tests = [("tag", key[0])]
-        words = key[1]
-        tests.append(("w1", words[-1] if words else None))
-        if depth == 2:
-            tests.append(("w2", words[-2] if len(words) > 1 else None))
-        body = []
-        if f[0] == "say":
-            body = [["set", "out", f[1]]]
-        elif f[0] == "copy":
-            body = [["put", f[1], "out", "back"]]      # out is empty here, so out becomes the value
+        lines.append(["if_equal", "out", "[out]", to])
+
+    def copy(src, dst):
+        lines.append(["set", dst, ""])
+        lines.append(["put", src, dst, "back"])
+
+    def piece(name, dst, miss):
+        if name.startswith("shown"):
+            copy(name, dst)
         else:
-            body = [["do", f[1], [[n, i] for i, n in enumerate(f[2])], "out"]]
-        body.append(["stop", "out"])
-        start = len(lines)
-        end = start + 2 * len(tests) + len(body)
-        for k, (slot, want) in enumerate(tests):
-            here_ = start + 2 * k
-            if want is None:      # must be empty
-                lines += [["if_empty", slot, here_ + 2], jump(end)]
+            copy("rec", "tmp")
+            if name.startswith("said"):
+                for _ in range(2 * (int(name[4:]) - 1)):
+                    lines.append(["take", "tmp", "x", "word", "front"])
+                lines.append(["take", "tmp", dst, "word", "front"])
             else:
-                lines += [["if_equal", slot, want, here_ + 2], jump(end)]
-        lines += body
+                for _ in range(2 * (int(name[4:] or 1) - 1) + 1):
+                    lines.append(["take", "tmp", "x", "word", "back"])
+                lines.append(["take", "tmp", dst, "word", "back"])
+        lines.append(["if_empty", dst, miss])
+
+    def work(f, dst, spare, miss):
+        if f[0] == "say":
+            lines.append(["set", dst, f[1]])
+        elif f[0] == "copy":
+            piece(f[1], dst, miss)
+        else:
+            args, rest = [], list(spare)
+            for n in f[2]:
+                a = rest.pop(0)
+                if isinstance(n, str):
+                    piece(n, a, miss)
+                else:
+                    work(n, a, rest, miss)
+                args.append(a)
+            lines.append(["do", f[1], [[a, i] for i, a in enumerate(args)], dst])
+            lines.append(["if_empty", dst, miss])
+
+    for n, ((depth, key), f) in enumerate(sorted(hyp.items(), key=lambda kv: -kv[0][0])):
+        miss = f"next{n}"
+        lines.append(["if_equal", "tag", key[0], len(lines) + 2])
+        jump(miss)
+        words = key[1]
+        if not words:
+            lines.append(["if_empty", "rec", len(lines) + 2])
+            jump(miss)
+        else:
+            copy("rec", "tmp")
+            for w in reversed(words):
+                lines.append(["take", "tmp", "x", "word", "back"])
+                lines.append(["if_equal", "x", w, len(lines) + 2])
+                jump(miss)
+                lines.append(["take", "tmp", "x", "word", "back"])
+        work(f, "out", ["p", "q", "u", "v", "w"], "end")
+        lines.append(["stop", "out"])
+        labels[miss] = len(lines)
+    labels["end"] = len(lines)
+    lines.append(["set", "out", ""])
     lines.append(["stop", "out"])
+    for line in lines:
+        if isinstance(line[-1], str) and line[-1] in labels and line[0] in ("if_equal", "if_empty"):
+            line[-1] = labels[line[-1]]
     return {"slots": slots, "lines": lines}
 
 
@@ -69,10 +107,8 @@ def skill_speaker(name, tag_of_skill):
     def speak(tag, shown, history):
         if tag != tag_of_skill:
             return None
-        words = [w for _, w in history]
-        given = {0: tag, 1: words[-1] if words else "", 2: words[-2] if len(words) > 1 else "", 3: shown[0], 4: shown[1],
-                 5: history[-1][0] if history else ""}
-        rep = S.step_on(memory, S.start(name, given))
+        rec = " ".join(f"{s} {w}" for s, w in history)
+        rep = S.step_on(memory, S.start(name, {0: tag, 1: rec, 2: shown[0], 3: shown[1]}))
         return rep.get("value") if rep["state"] == "done" else None
     return speak
 
@@ -87,7 +123,7 @@ def measure(games):
 
 named = {}
 for l in learners:
-    say(f"\n== END [{l.tag}]: {l.tries} ideas tried, {l.new} new games. Held hypothesis:")
+    say(f"\n== END [{l.tag}]: {l.tries} ideas tried, {l.to_new} got past replay into new games, {l.held_up} held up, {l.builds} ideas were built on a held one, {l.new} new games. Held hypothesis:")
     if not l.hyp:
         say("   nothing")
         continue
@@ -126,5 +162,6 @@ for tag, ranges in (("number game", ((0, 50), (20, 80), (0, 100))), ("take-away"
             say(f"  {label}: with     guesses {g:.2f}, first guess right {f:.1f}%, solved {s:.1f}%; skill made {len(spoke)} of {len(turns)} choices, "
                 f"{differ} of them unlike what the weights would have said")
             say(f"      e.g. {[(t[0], t[1], t[2], 'weights:' + t[3]) for t in with_it[0]['turns']]} shown {with_it[0]['shown']}")
-say(f"\nworld: {world.new_games} new games, {world.replays} replays; {len(fillers.seen)} different held-skill runs; {time.time() - t0:.0f}s")
+say(f"\nworld: {world.new_games} new games, {world.replays} replays; {fillers.scorings} filler scorings against her record; {len(fillers.seen)} different held-skill runs; {time.time() - t0:.0f}s")
+say(f"kept-back guard: {M.CHECKED}")
 say("DONE")
