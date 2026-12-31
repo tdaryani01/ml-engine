@@ -107,7 +107,9 @@ def skill_speaker(name, tag_of_skill):
     def speak(tag, shown, history):
         if tag != tag_of_skill:
             return None
-        rec = " ".join(f"{s} {w}" for s, w in history)
+        # a slot holds 256 characters, a long game does not fit: the skill is handed the places it can name (the first nine and the last three)
+        kept = history if len(history) <= L.FRONT_PIECES + L.BACK_PIECES else history[:L.FRONT_PIECES] + history[-L.BACK_PIECES:]
+        rec = " ".join(f"{s} {w}" for s, w in kept)
         rep = S.step_on(memory, S.start(name, {0: tag, 1: rec, 2: shown[0], 3: shown[1]}))
         return rep.get("value") if rep["state"] == "done" else None
     return speak
@@ -161,7 +163,8 @@ for tag, ranges in (("number game", ((0, 50), (20, 80), (0, 100))), ("take-away"
             differ = sum(t[0] != t[3] for t in spoke)
             say(f"  {label}: with     guesses {g:.2f}, first guess right {f:.1f}%, solved {s:.1f}%; skill made {len(spoke)} of {len(turns)} choices, "
                 f"{differ} of them unlike what the weights would have said")
-            say(f"      e.g. {[(t[0], t[1], t[2], 'weights:' + t[3]) for t in with_it[0]['turns']]} shown {with_it[0]['shown']}")
+            say(f"      e.g. {[(t[0], t[1], t[2], 'weights:' + t[3]) for t in with_it[0]['turns'][:6]]} shown {with_it[0]['shown']}")
 say(f"\nworld: {world.new_games} new games, {world.replays} replays; {fillers.scorings} filler scorings against her record; {len(fillers.seen)} different held-skill runs; {time.time() - t0:.0f}s")
 say(f"kept-back guard: {M.CHECKED}")
+say(f"safety stop at {M.SAFETY} guesses hit in {world.stopped} games" if M.GUESSES is None else f"limit of {M.GUESSES} guesses")
 say("DONE")

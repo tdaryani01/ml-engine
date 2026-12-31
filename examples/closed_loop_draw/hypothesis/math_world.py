@@ -5,7 +5,8 @@ import numpy as np
 from src.closed_loop import skills as S
 from gru import GruActor
 
-PLACES, GUESSES, HIDDEN = 7, 10, 128
+PLACES, GUESSES, HIDDEN = 7, 10, 128      # GUESSES: the game's limit; set to None for no limit
+SAFETY = 10000      # with no limit, only so that a run cannot hang: not a rule of the game, and counted when hit
 WEIGHTS = 2 ** np.arange(PLACES - 1, -1, -1)
 KEPT = [{2, 7}, {3, 5}, {6, 4}, {8, 3}, {9, 6}]      # the owner's five sums: never practised or tested
 KIND = {"number game": 1, "take-away": 2}
@@ -75,6 +76,7 @@ class MathWorld:
             now[k][...] = saved[k]
         self.rng = np.random.default_rng(1000 + seed)
         self.seed, self.n_cases, self.new_games, self.replays, self.used = seed, 0, 0, 0, set()
+        self.stopped, self._turns = 0, {}
 
     def make(self, tag, a, b, secret):
         self.n_cases += 1
@@ -133,36 +135,51 @@ class MathWorld:
             self.replays += n
         else:
             self.new_games += n
+        limit = SAFETY if GUESSES is None else GUESSES
         kind = np.array([KIND[c["tag"]] for c in cases])
         head = np.concatenate([np.eye(4, dtype=np.float32)[kind], bits([c["a"] for c in cases]), bits([c["b"] for c in cases])], 1)
-        noise = np.stack([np.random.default_rng(c["draw"]).random((GUESSES, PLACES)) for c in cases])
+        rngs = [np.random.default_rng(c["draw"]) for c in cases]      # one stream a case, seven draws a guess
         self.actor.reset(n, None, 0)
         last, heard = np.zeros((n, PLACES), np.float32), np.zeros((n, 2), np.float32)
         out = [{"case": c, "tag": c["tag"], "shown": [str(c["a"]), str(c["b"])], "turns": [], "cost": 0, "solved": False} for c in cases]
-        for turn in range(GUESSES):
-            if all(g["solved"] for g in out):
+        histories = [[] for _ in cases]
+        rows = np.arange(n)      # the games still going; only these are carried through the weights
+        for turn in range(limit):
+            if not len(rows):
                 break
-            forced = np.full(n, -1)
-            for i, g in enumerate(out):
-                if not g["solved"]:
-                    text = speak(g["tag"], g["shown"], [t[:2] for t in g["turns"]])
-                    if text is not None and text.isdigit() and int(text) < 2 ** PLACES:
-                        forced[i] = int(text)
+            noise = np.stack([rngs[i].random(PLACES) for i in rows])
+            forced = np.full(len(rows), -1)
+            for k, i in enumerate(rows):
+                text = speak(out[i]["tag"], out[i]["shown"], histories[i])
+                if text is not None and text.isdigit() and int(text) < 2 ** PLACES:
+                    forced[k] = int(text)
             h = self.actor.h.copy()
-            own = (self._say_number(head, last, heard, noise[:, turn]) @ WEIGHTS).astype(int)      # what the weights would say here
-            self.actor.h = h
-            said = self._say_number(head, last, heard, noise[:, turn], forced)
+            own_bits = self._say_number(head[rows], last[rows], heard[rows], noise)      # what the weights would say here
+            own = (own_bits @ WEIGHTS).astype(int)
+            said = own_bits
+            if (forced >= 0).any():
+                self.actor.h = h
+                said = self._say_number(head[rows], last[rows], heard[rows], noise, forced)
             number = (said @ WEIGHTS).astype(int)
-            for i, g in enumerate(out):
-                if g["solved"]:
-                    continue
-                t, p = cases[i]["secret"], int(number[i])
+            going = np.ones(len(rows), bool)
+            for k, i in enumerate(rows):
+                g = out[i]
+                t, p = cases[i]["secret"], int(number[k])
                 word = "right" if p == t else "higher" if t > p else "lower"
-                g["turns"].append((str(p), word, "hypothesis" if forced[i] >= 0 else "weights", str(int(own[i]))))
+                key = (p, word, forced[k] >= 0, int(own[k]))
+                made = self._turns.get(key)
+                if made is None:      # the same choice is kept once, however often it happens
+                    made = self._turns[key] = (str(p), word, "hypothesis" if key[2] else "weights", str(key[3]))
+                g["turns"].append(made)
+                histories[i].append(made[:2])
                 if p == t:
                     g["solved"] = True
+                    going[k] = False
                 else:
                     g["cost"] += 1
                     heard[i] = (t > p, t < p)
-                    last[i] = said[i]
+                    last[i] = said[k]
+            rows, self.actor.h = rows[going], self.actor.h[going]
+        if GUESSES is None:
+            self.stopped += len(rows)
         return out
