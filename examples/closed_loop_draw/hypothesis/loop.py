@@ -96,13 +96,10 @@ def choices(games, want_key, depth):
 
 
 def split(games):
-    """Games that went well and games that went badly, by the middle cost."""
+    """Games that went better than the middle cost, and the rest."""
     costs = sorted(g["cost"] for g in games)
     mid = costs[len(costs) // 2]
-    good, bad = [g for g in games if g["cost"] < mid], [g for g in games if g["cost"] > mid]
-    if not good:      # the middle cost is the lowest one: well = that, badly = the rest
-        good, bad = [g for g in games if g["cost"] <= mid], [g for g in games if g["cost"] > mid]
-    return good, bad
+    return [g for g in games if g["cost"] < mid], [g for g in games if g["cost"] >= mid]
 
 
 class Record:
